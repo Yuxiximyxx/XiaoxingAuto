@@ -142,7 +142,7 @@ object RemoteConfirmStore {
         }.apply { isDaemon = true; name = "xa-verify-pending" }.start()
     }
 
-    /** 入账通知回模块进程发（权限与开关都是模块自己的），发后不管。 */
+    /** 入账通知回模块进程发（权限与开关都是模块自己的），发后不管。[child] 是转账小类/借贷方向，通知定金额符号用。 */
     fun notifyBooked(
         context: Context,
         type: String,
@@ -150,6 +150,7 @@ object RemoteConfirmStore {
         category: CategoryPair?,
         account: String,
         merchant: String,
+        child: String? = null,
     ) {
         val appCtx = context.applicationContext ?: context
         Thread {
@@ -161,6 +162,7 @@ object RemoteConfirmStore {
                     putString(ConfigStore.KEY_CHILD, category?.child)
                     putString(ConfigStore.KEY_ACCOUNT, account)
                     putString(ConfigStore.KEY_MERCHANT, merchant)
+                    putString(ConfigStore.KEY_DIRECTION, child)
                 }
                 appCtx.contentResolver.call(
                     providerUri(), ConfigStore.PROVIDER_METHOD_BOOKED, null, extras,

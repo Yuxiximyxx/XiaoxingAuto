@@ -18,6 +18,18 @@ data class ParsedBill(
      * 预选——只是默认落点建议，用户在窗里随时能改类型。
      */
     val loanChild: String? = null,
+    /**
+     * 付款方式线索（v1.0.15）：页面「付款方式/支付方式」栏
+     * 的值（如「零钱通」「建设银行储蓄卡（1234）」），供确认
+     * 窗按 [RouteHint] 预选出账账户；没有为 null。
+     */
+    val payMethod: String? = null,
+    /**
+     * 收款方式线索（v1.0.15）：页面「收款方式/到账方式」栏
+     * 的值，转账类账单上与 [payMethod] 凑齐两端时给确认窗
+     * 预选入账账户；没有为 null。
+     */
+    val payMethodIn: String? = null,
 )
 
 /**
@@ -338,6 +350,10 @@ object BillPageParser {
 
         val merchant = extractMerchant(lines, items, main, income)
         val time = extractTime(lines, joined)
+        // 来源去向线索（v1.0.15）：付款/收款方式栏的值随单
+        // 带走，确认窗按 RouteHint 归一化匹配账户预选
+        val payMethod = extractLabeledValue(lines, RouteHint.OUT_LABELS)
+        val payMethodIn = extractLabeledValue(lines, RouteHint.IN_LABELS)
         // 还款类账单的默认落点建议（v1.11.35）：花呗/信用卡
         // 还款在小星里是借贷或转账，不是消费支出——页面出现
         // 「还款成功」时建议按借贷-还款预选，确认窗里可改。
@@ -353,6 +369,8 @@ object BillPageParser {
                 merchant = merchant,
                 timeMillis = time,
                 loanChild = loanChild,
+                payMethod = payMethod,
+                payMethodIn = payMethodIn,
             ),
             "命中",
             detail,
@@ -467,6 +485,37 @@ object BillPageParser {
         s = s.trim().trim('"', '\'', '“', '”', ' ')
         if (s.length > 24) s = s.substring(0, 24)
         return s.ifBlank { "未知商户" }
+    }
+
+    // ---------- 方式线索（v1.0.15） ----------
+
+    /**
+     * 按标签找值（与时间提取同构）：整行标签看下一行、同行
+     * 标签取冒号后的剩余。值过一遍商户合理性检查（方式值
+     * 与商户名同为短文本，标签/状态/金额样一律弃），再经
+     * [RouteHint.normalize] 去尾号后缀。
+     */
+    private fun extractLabeledValue(lines: List<String>, labels: List<String>): String? {
+        for (label in labels) {
+            for (i in lines.indices) {
+                val line = lines[i]
+                if (line == label || line == "$label：" || line == "$label:") {
+                    val next = lines.getOrNull(i + 1)
+                    if (next != null && isPlausibleMerchant(next)) {
+                        return RouteHint.normalize(next).ifBlank { null }
+                    }
+                    continue
+                }
+                if (line.startsWith(label)) {
+                    val rest = line.substring(label.length)
+                        .trim().trimStart('：', ':', ' ').trim()
+                    if (rest.isNotBlank() && isPlausibleMerchant(rest)) {
+                        return RouteHint.normalize(rest).ifBlank { null }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     // ---------- 时间 ----------

@@ -471,7 +471,8 @@ object PageCapture {
         } ?: "无"
         DiagLog.log(
             activity, "page-hit",
-            "${activity.javaClass.name} ${bill.type} ¥${bill.amount} 商户=${bill.merchant} 时间=$timeText",
+            "${activity.javaClass.name} ${bill.type} ¥${bill.amount} 商户=${bill.merchant} 时间=$timeText" +
+                " 付款方式=${bill.payMethod} 收款方式=${bill.payMethodIn}",
         )
         val launched = ConfirmLauncher.launch(
             ctx = activity,
@@ -483,6 +484,8 @@ object PageCapture {
             channel = ConfirmActivity.CHANNEL_PAGE,
             activity = activity,
             loanChild = bill.loanChild,
+            payMethod = bill.payMethod,
+            payMethodIn = bill.payMethodIn,
             // 手动轮（磁贴触发）不做去重（v1.11.38）：两层
             // 去重都绕过，点一次弹一次；自动轮照旧去重。
             bypassDedup = manual,

@@ -5,6 +5,12 @@ data class ParsedPayment(
     val type: String,
     val amount: Double,
     val merchant: String,
+    /**
+     * 付款/收款方式线索（v1.0.15）：通知正文里带「付款方式/
+     * 支付方式/收款方式」标签时抠出的值（如「零钱」「花呗」），
+     * 供确认窗按 [RouteHint] 预选账户；没有为 null。
+     */
+    val payMethod: String? = null,
 )
 
 /**
@@ -74,10 +80,15 @@ object PayParser {
         val merchant = extractMerchant(if (income) INCOME_MERCHANT_PATTERNS else MERCHANT_PATTERNS, body)
             ?: extractMerchant(if (income) INCOME_MERCHANT_PATTERNS else MERCHANT_PATTERNS, hay)
             ?: if (titleT.isNotBlank() && titleT !in GENERIC_TITLES) titleT else "未知商户"
+        // 来源去向线索（v1.0.15）：通知正文里偶带方式标签，
+        // 抠到就随单带走，确认窗据此预选账户（见 RouteHint）
+        val payMethod = RouteHint.clueIn(hay, RouteHint.OUT_LABELS)
+            ?: RouteHint.clueIn(hay, RouteHint.IN_LABELS)
         return ParsedPayment(
             type = if (income) "收入" else "支出",
             amount = amount,
             merchant = merchant,
+            payMethod = payMethod,
         )
     }
 

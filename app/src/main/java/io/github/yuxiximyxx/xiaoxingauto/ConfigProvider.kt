@@ -185,6 +185,7 @@ class ConfigProvider : ContentProvider() {
                     category,
                     extras?.getString(ConfigStore.KEY_ACCOUNT) ?: "",
                     extras?.getString(ConfigStore.KEY_MERCHANT) ?: "",
+                    extras?.getString(ConfigStore.KEY_DIRECTION),
                 )
                 null
             }

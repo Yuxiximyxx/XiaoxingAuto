@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.14-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.15-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.14-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.15-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,25 +68,24 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.14
-          name: XiaoxingAuto 1.0.14 — 同步送回换前台活动桥（带回执）+ 账户区按钮排版修复
+          tag_name: v1.0.15
+          name: XiaoxingAuto 1.0.15 — 胶囊右侧带符号金额 + 账户选择手风琴 + 来源去向识别预选账户
           body: |
-            ## 小星自动记账 1.0.14
+            ## 小星自动记账 1.0.15
 
-            两件事：账户同步送回换第三通道「前台活动桥」，以及设置页账户区按钮排版修复。
+            三项改进（小乐点名）：
 
-            ### 同步送回：前台活动桥（带真回执）
+            ### 灵动胶囊/实况通知右侧只留带符号金额
 
-            v1.0.13 真机复验定性：探针第 2 轮照样读到 25 个账户，Provider 仍报 Unknown authority，广播兜底显示「已投递」但设置页纹丝不动——广播石沉大海且没有回执。且 Unknown authority 在微信/支付宝/小星/Twitter 每个进程都复现，发布 APK 本体经 aapt 验过 Provider/Receiver 声明全对。结论：这台 MagicOS 上，模块 App 只要不在前台/未运行，它的 Provider 解析与广播唤醒都被系统层挡住，凡是「需要叫醒模块」的通道都不可靠。
+            右侧字段（contentInfo 与 shortCriticalText）只放形如 +1.01 / -2.09 的带符号金额（两位小数、无 ¥、无其他文字）。符号规则：收入/借入/收款为 +，支出/借出/还款为 −，转账按付款侧呈现为 −。左侧类型保持不变，普通通知同口径。
 
-            - **新增活动桥通道**：探针运行在正处前台的小星进程里（同步轮次正好在小星首个页面起来前后），由小星进程显式 startActivity 拉起模块的透明无界面 SyncBridgeActivity（账户 payload 放 intent extra），桥页 onCreate 里走同一落盘路径后立即 finish——前台调用方拉活 Activity 是系统最难挡的通道。桥页透明、无动画、不进最近任务，用户至多看到一闪而过的透明层。
-            - **带真回执**：桥页落盘后向小星进程回发显式广播 ACK（带暗号 token），探针侧动态注册的接收器在进程活着时必达，收到 ACK 才记「已送回」；超时未达算失败、下一轮重试。铁证通道逐轮记录走的通道与 ACK 结果。
-            - **通道顺序**：Provider 直连 → 活动桥 → 广播兜底（旧通道保留垫底），任一成功即止；本轮三通道全灭不再假装完成，下一轮连读带送重试，最后一轮才报 send 失败。
-            - **设置页可核对**：同步状态区补一行小字「上次同步来源：经由 X · 时刻」，走通的是哪条路一眼可见。
+            ### 记账弹窗账户选择默认收起、逐层展开
 
-            ### 账户区按钮排版修复
+            账户选择器改手风琴：默认只显示当前已选账户一行；点开后先列分组标题，点分组展开其账户（已选账户所在组默认展开），点账户即选中并收起。转账的转出/转入双选择器同此。
 
-            小乐真机投诉：改名/删组/删除全是竖排文字的巨型按钮。真因是 v1.0.12 给编辑钮写死 64dp 宽，miuix 按钮默认横向内边距 16dp×2 吃掉一半，只剩 32dp 装不下两个汉字；输入行主按钮又被 fillMaxHeight 随输入框撑成大块。本版统一改内容定宽：高 40dp、横 padding 16dp、文字单行不换行，组头按钮行/账户行/添加输入行三处同规格，间距 8dp。折叠结构与沉浸未动。
+            ### 账单来源去向识别 → 预选账户
 
-            验证方法：装上本版后强停小星记账 → 重新打开小星 → 回模块设置页：账户清单应已是小星的真实 25 个账户，「上次同步来源」应显示「经由活动桥」；展开任意分组，改名/删组/删除/添加按钮应为横排正常尺寸。
+            通知与账单页两通道解析付款/收款方式线索（零钱、零钱通、余额、余额宝、花呗、建设银行储蓄卡（1234）等）：归一化去掉卡号尾号括号后缀，别名映射零钱→微信钱包、余额→支付宝，其余与已同步账户名先精确后包含匹配。支出预选出账账户、收入预选入账账户，转账两端线索齐时两端都预选；无线索或匹配不上保持原默认账户。线索与命中账户写入诊断日志（[route] 前缀）。
+
+            验证方法：微信/支付宝各付一笔看胶囊右侧是否为带符号金额；账单页识别一笔带付款方式的账单（如花呗/某张储蓄卡），确认弹窗里账户应已预选为对应账户，展开账户选择器应为分组手风琴形态。
           files: dist/*.apk

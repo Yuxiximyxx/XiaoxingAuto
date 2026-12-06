@@ -56,6 +56,8 @@ class ConfirmActivity : ComponentActivity() {
         val amount0 = intent.getDoubleExtra(EXTRA_AMOUNT, 0.0)
         val merchant = intent.getStringExtra(EXTRA_MERCHANT) ?: ""
         val loanChild0 = intent.getStringExtra(EXTRA_LOAN_CHILD)
+        val payMethod = intent.getStringExtra(EXTRA_PAY_METHOD)
+        val payMethodIn = intent.getStringExtra(EXTRA_PAY_METHOD_IN)
         val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: CHANNEL_NOTIFY
         val timeExtra = intent.getLongExtra(EXTRA_TIME, 0L)
         val billTime = if (timeExtra > 0L) timeExtra else System.currentTimeMillis()
@@ -112,6 +114,16 @@ class ConfirmActivity : ComponentActivity() {
         }
 
         val config = ConfigStore.read(this)
+        // 来源去向预选（v1.0.15）：线索与账户名匹配，命中才
+        // 给确认窗预选，结果落 [route] 日志备核
+        val accountHint = RouteHint.matchAccount(payMethod, config.accounts)
+        val account2Hint = RouteHint.matchAccount(payMethodIn, config.accounts)
+        if (payMethod != null || payMethodIn != null) {
+            LogStore.append(
+                this,
+                "[route] 线索匹配：出「$payMethod」→ $accountHint；入「$payMethodIn」→ $account2Hint",
+            )
+        }
         setContent {
             val dark = isSystemInDarkTheme()
             val view = LocalView.current
@@ -134,6 +146,8 @@ class ConfirmActivity : ComponentActivity() {
                     amount0 = amount0,
                     merchant = merchant,
                     loanChild0 = loanChild0,
+                    accountHint = accountHint,
+                    account2Hint = account2Hint,
                     frosted = frosted,
                     timeLabel = if (channel == CHANNEL_PAGE) {
                         "时间：${
@@ -216,7 +230,7 @@ class ConfirmActivity : ComponentActivity() {
                 )
             }
         }
-        BookNotifier.show(this, type, amountText, category, account, merchant)
+        BookNotifier.show(this, type, amountText, category, account, merchant, child)
         finish()
     }
 
@@ -227,6 +241,10 @@ class ConfirmActivity : ComponentActivity() {
         const val EXTRA_MERCHANT = "xa_merchant"
         /** 借贷方向建议（解析器对还款类账单给的方向小类，如「还款」）。 */
         const val EXTRA_LOAN_CHILD = "xa_loan_child"
+        /** 付款方式线索（v1.0.15）：账单/通知解析到的出账方式原文，供预选出账账户。 */
+        const val EXTRA_PAY_METHOD = "xa_pay_method"
+        /** 收款方式线索（v1.0.15）：转账类两端预选的入账一侧。 */
+        const val EXTRA_PAY_METHOD_IN = "xa_pay_method_in"
         /** 账单时间（毫秒）：通知通道是触发时刻，账单页通道是交易时间。 */
         const val EXTRA_TIME = "xa_time"
         /** 触发通道：[CHANNEL_NOTIFY] / [CHANNEL_PAGE]。 */

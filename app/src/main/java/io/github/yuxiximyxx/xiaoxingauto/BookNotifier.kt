@@ -90,7 +90,13 @@ object BookNotifier {
         category: CategoryPair?,
         account: String,
         merchant: String,
+        child: String? = null,
     ) {
+        // 右侧金额口径（v1.0.15 小乐定）：只放带符号金额
+        // （+1.01 / -2.09，两位小数、无 ¥、无其他文字）；
+        // 符号按钱的方向——收入/借入/收款为 +，支出/借出/
+        // 还款为 −，转账按付款侧呈现为 −。
+        val signed = signedAmount(type, child, amountText)
         val desc = "$type ¥$amountText $merchant"
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
@@ -138,16 +144,16 @@ object BookNotifier {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             if (Build.VERSION.SDK_INT >= 36) {
-                showLive(context, nm, type, amountText, text, subText, pi, desc)
+                showLive(context, nm, type, signed, text, subText, pi, desc)
             } else {
-                nm.notify(NOTIFICATION_ID, buildPlain(context, type, amountText, text, subText, pi, TIMEOUT_MS))
+                nm.notify(NOTIFICATION_ID, buildPlain(context, type, signed, text, subText, pi, TIMEOUT_MS))
                 // v1.0.10：实际设置的字段值一并入日志——旧版
                 // 只打内部标签，真机对不上胶囊构图时无从核对
                 // 到底哪个字段设了什么。
                 LogStore.append(
                     context,
                     "[notify] 入账提醒已发出（普通形态，系统版本无实况通道）：$desc；" +
-                        "实际字段 title=「$type」 contentInfo=「¥$amountText」 " +
+                        "实际字段 title=「$type」 contentInfo=「$signed」 " +
                         "contentText=「$text」 subText=「$subText」",
                 )
             }
@@ -173,30 +179,30 @@ object BookNotifier {
         context: Context,
         nm: NotificationManager,
         type: String,
-        amountText: String,
+        signed: String,
         text: String,
         subText: String,
         pi: PendingIntent,
         desc: String,
     ) {
-        // 布局口径（v1.0.9 小乐定）：左边是类型、右边是金额——
-        // 标题放类型（支出/收入/转账/借贷），金额走 contentInfo
-        // （通知标题行右侧的信息位）；胶囊位短文案是「类型
-        // ¥金额」一串，空间太窄挤不下左右布局时至少信息齐全。
+        // 布局口径（v1.0.9 小乐定、v1.0.15 修订）：左边是
+        // 类型、右边是金额——标题放类型（支出/收入/转账/
+        // 借贷），右侧字段（contentInfo 与胶囊位短文案
+        // shortCriticalText）只放带符号金额（+1.01 / -2.09）。
         val builder = Notification.Builder(context, CHANNEL_ID)
             // v1.0.11（小乐点名）：smallIcon 换 ¥ 字形——胶囊
             // 左侧图标位显示的就是这张图，旧的书本图标辨识度
             // 不够，换成人民币符号一眼知道是记账提醒。
             .setSmallIcon(R.drawable.ic_stat_yen)
             .setContentTitle(type)
-            .setContentInfo("¥$amountText")
+            .setContentInfo(signed)
             .setContentText(text)
             .setSubText(subText)
             .setContentIntent(pi)
             .setCategory(Notification.CATEGORY_STATUS)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setShortCriticalText("$type ¥$amountText")
+            .setShortCriticalText(signed)
         // setRequestPromotedOngoing 是 API 36.1 的方法，
         // compileSdk 36 桩里没有：反射调，调不到再靠下面的
         // extras 请求位（系统读 extras 里同名键等价处理）。
@@ -223,13 +229,13 @@ object BookNotifier {
         }
         nm.notify(NOTIFICATION_ID, n)
         // v1.0.10：实际字段值全量入日志（小乐口径：左=类型、
-        // 右=金额——title 放类型、contentInfo 放金额、胶囊
-        // 短文案是「类型 ¥金额」；胶囊最终构图由 MagicOS
+        // 右=带符号金额——title 放类型、contentInfo 与胶囊
+        // 短文案都只放带符号金额；胶囊最终构图由 MagicOS
         // 决定，真机对不上时靠这行日志核对字段没设错）。
         LogStore.append(
             context,
             "[notify] 入账实况提醒已发出：$desc；实际字段 title=「$type」 " +
-                "contentInfo=「¥$amountText」 shortCriticalText=「$type ¥$amountText」 " +
+                "contentInfo=「$signed」 shortCriticalText=「$signed」 " +
                 "contentText=「$text」 subText=「$subText」；canPostPromoted=$canPost " +
                 "promotable=$promotable（是否升上灵动胶囊/实况窗由 MagicOS 决定）",
         )
@@ -240,7 +246,7 @@ object BookNotifier {
             try {
                 nm.notify(
                     NOTIFICATION_ID,
-                    buildPlain(context, type, amountText, text, subText, pi, DEMOTED_TIMEOUT_MS),
+                    buildPlain(context, type, signed, text, subText, pi, DEMOTED_TIMEOUT_MS),
                 )
                 LogStore.append(context, "[notify] 实况通知已降级收进通知栏：$desc")
             } catch (t: Throwable) {
@@ -249,11 +255,21 @@ object BookNotifier {
         }, LIVE_DEMOTE_DELAY_MS)
     }
 
-    /** 普通形态（旧版口径）：高优先级、[timeoutMs] 后自消，点开小星核对。 */
+    /** 带符号金额：收入/借入/收款为 +，其余（支出/借出/还款/转账）为 −。[amountText] 已是两位小数格式。 */
+    private fun signedAmount(type: String, child: String?, amountText: String): String {
+        val positive = when (type) {
+            "收入" -> true
+            "借贷" -> child == "借入" || child == "收款"
+            else -> false
+        }
+        return (if (positive) "+" else "-") + amountText
+    }
+
+    /** 普通形态（旧版口径）：高优先级、[timeoutMs] 后自消，点开小星核对。右侧同样只放带符号金额。 */
     private fun buildPlain(
         context: Context,
         type: String,
-        amountText: String,
+        signed: String,
         text: String,
         subText: String,
         pi: PendingIntent,
@@ -262,7 +278,7 @@ object BookNotifier {
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_yen)
             .setContentTitle(type)
-            .setContentInfo("¥$amountText")
+            .setContentInfo(signed)
             .setContentText(text)
             .setSubText(subText)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

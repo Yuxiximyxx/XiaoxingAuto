@@ -130,6 +130,7 @@ object XiaoxingHook {
             timeMillis = System.currentTimeMillis(),
             channel = ConfirmActivity.CHANNEL_NOTIFY,
             activity = HostForeground.current(),
+            payMethod = parsed.payMethod,
         )
     }
 

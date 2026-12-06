@@ -60,9 +60,11 @@ import java.util.Locale
  * 两边的选择各自记住，切换方向不互相覆盖。商户记忆只作用
  * 于支出（记忆的下标本就记在支出清单里）。
  *
- * 账户选择器（v1.11.39 分组版）：账户改「分组 → 具体账户」
- * 两级后，选择器与分类同构——分组标题下平铺该组账户，选
- * 的是具体账户名。不用嵌套滚动的小窗，平铺在整页滚动里。
+ * 账户选择器（v1.11.39 分组版、v1.0.15 改手风琴）：账户是
+ * 「分组 → 具体账户」两级，选择器默认只显示已选账户一行，
+ * 点开后点分组逐层展开、点账户即选中收起（见
+ * [AccountGroupList]）。来源去向识别命中账户时经
+ * [accountHint]/[account2Hint] 预选（v1.0.15）。
  *
  * 还款预选一致性（v1.11.39）：解析器给了方向建议
  * （[loanChild0] 非空）时，初始类型强制落「借贷」，不采信
@@ -84,6 +86,8 @@ fun ConfirmSheet(
     merchant: String,
     timeLabel: String,
     loanChild0: String? = null,
+    accountHint: String? = null,
+    account2Hint: String? = null,
     frosted: Boolean = false,
     onCancel: () -> Unit,
     onSubmit: (type: String, amount: Double, category: CategoryPair?, child: String?, account: String, account2: String?, remark: String) -> Unit,
@@ -97,12 +101,20 @@ fun ConfirmSheet(
         mutableStateOf(remembered ?: config.categories.firstOrNull())
     }
     var incomePair by remember { mutableStateOf(config.incomeCategories.firstOrNull()) }
-    var account by remember { mutableStateOf(config.accountFor(source)) }
-    // 转账的转入账户默认选另一个账户；借贷的内部账户与
-    // account 共用同一个选择（都是「我的账户」）
+    // 初始账户：来源去向识别（v1.0.15）命中了就用命中账户
+    // 预选（出账侧），没命中/不在清单里回落来源默认账户
+    var account by remember {
+        mutableStateOf(
+            accountHint?.takeIf { it in config.accounts } ?: config.accountFor(source),
+        )
+    }
+    // 转账的转入账户：入账线索命中优先，其次默认选另一个
+    // 账户；借贷的内部账户与 account 共用同一个选择（都是
+    // 「我的账户」）
     var account2 by remember {
         mutableStateOf(
-            config.accounts.firstOrNull { it != config.accountFor(source) }
+            account2Hint?.takeIf { it in config.accounts }
+                ?: config.accounts.firstOrNull { it != config.accountFor(source) }
                 ?: config.accountFor(source),
         )
     }
@@ -532,10 +544,12 @@ private fun ParentRow(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * 账户选择清单（v1.11.39 分组版，与分类选择器同构）：按
- * 分组标题平铺该组的具体账户，空组不显示。确认卡本身就在
- * 整页滚动里，平铺不会出现「小窗里再滚一层」的嵌套滚动。
- * 选的是具体账户名——与小星里的名字一致才能落对账。
+ * 账户选择清单（v1.0.15 改手风琴，小乐点名）：收起时只有
+ * 账户行一行（调用方的 SelectRow）；点开先只列分组标题，
+ * 点哪个分组展开哪个（同时只开一组，已选账户所在组默认
+ * 展开），点账户即选中并由调用方收起整个选择器——逐层
+ * 展开，不再一打开就把八组二十多个账户平铺满屏。空组不
+ * 显示。选的是具体账户名——与小星里的名字一致才能落对账。
  */
 @Composable
 private fun AccountGroupList(
@@ -543,17 +557,42 @@ private fun AccountGroupList(
     selected: String,
     onPick: (String) -> Unit,
 ) {
+    var openGroup by remember {
+        mutableStateOf(groups.firstOrNull { selected in it.accounts }?.name)
+    }
     Column {
         for (g in groups) {
             if (g.accounts.isEmpty()) continue
-            Text(
-                text = g.name,
-                fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-            )
-            for (acc in g.accounts) {
-                OptionRow(text = acc, selected = acc == selected) { onPick(acc) }
+            val open = openGroup == g.name
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { openGroup = if (open) null else g.name }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = g.name,
+                    fontSize = 14.sp,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${g.accounts.size} 个账户",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (open) "▲" else "▼",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            if (open) {
+                for (acc in g.accounts) {
+                    OptionRow(text = acc, selected = acc == selected) { onPick(acc) }
+                }
             }
         }
     }

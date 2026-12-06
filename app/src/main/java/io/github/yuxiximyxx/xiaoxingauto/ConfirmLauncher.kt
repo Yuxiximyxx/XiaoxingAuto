@@ -72,6 +72,8 @@ object ConfirmLauncher {
         activity: Activity? = null,
         loanChild: String? = null,
         bypassDedup: Boolean = false,
+        payMethod: String? = null,
+        payMethodIn: String? = null,
     ): Boolean {
         val now = System.currentTimeMillis()
         val window = if (channel == ConfirmActivity.CHANNEL_PAGE) PAGE_DEDUP_MS else NOTIFY_DEDUP_MS
@@ -87,16 +89,27 @@ object ConfirmLauncher {
             recent.entries.removeAll { now >= it.value }
         }
 
+        // 来源去向线索（v1.0.15）：抠到就先落一条 [route]
+        // 日志（命中账户由出窗形态拿配置匹配后在各自日志里
+        // 补），无线索不打扰日志。
+        if (payMethod != null || payMethodIn != null) {
+            DiagLog.log(
+                ctx, "route",
+                "解析到方式线索：出=「$payMethod」入=「$payMethodIn」（$type ¥$amount $merchant）",
+            )
+        }
         val hostActivity = activity ?: HostForeground.current()
         if (hostActivity != null && isHostForeground(ctx)) {
             ConfirmDialog.requestShow(
                 hostActivity, source, type, amount, merchant, timeMillis, channel,
                 loanChild = loanChild,
                 bypassDedup = bypassDedup,
+                payMethod = payMethod,
+                payMethodIn = payMethodIn,
             ) {
                 legacyLaunch(
                     ctx, source, type, amount, merchant, timeMillis, channel, key, loanChild,
-                    bypassDedup,
+                    bypassDedup, payMethod, payMethodIn,
                 )
             }
             DiagLog.log(ctx, "launch", "已走 Dialog 直弹：$key（$channel）")
@@ -104,7 +117,7 @@ object ConfirmLauncher {
         }
         legacyLaunch(
             ctx, source, type, amount, merchant, timeMillis, channel, key, loanChild,
-            bypassDedup,
+            bypassDedup, payMethod, payMethodIn,
         )
         return true
     }
@@ -121,6 +134,8 @@ object ConfirmLauncher {
         key: String,
         loanChild: String? = null,
         bypassDedup: Boolean = false,
+        payMethod: String? = null,
+        payMethodIn: String? = null,
     ) {
         val intent = Intent().apply {
             component = ComponentName(MODULE_PKG, "$MODULE_PKG.ConfirmActivity")
@@ -131,6 +146,8 @@ object ConfirmLauncher {
             putExtra(ConfirmActivity.EXTRA_TIME, timeMillis)
             putExtra(ConfirmActivity.EXTRA_CHANNEL, channel)
             if (loanChild != null) putExtra(ConfirmActivity.EXTRA_LOAN_CHILD, loanChild)
+            if (payMethod != null) putExtra(ConfirmActivity.EXTRA_PAY_METHOD, payMethod)
+            if (payMethodIn != null) putExtra(ConfirmActivity.EXTRA_PAY_METHOD_IN, payMethodIn)
             // 手动触发：让 ConfirmActivity 连落盘权威预检一并绕过（v1.11.38）
             if (bypassDedup) putExtra(ConfirmActivity.EXTRA_BYPASS_DEDUP, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

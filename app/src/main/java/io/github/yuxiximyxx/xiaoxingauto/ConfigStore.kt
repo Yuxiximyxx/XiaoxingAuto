@@ -287,6 +287,8 @@ object ConfigStore {
     const val KEY_PARENT = "parent"
     const val KEY_CHILD = "child"
     const val KEY_ACCOUNT = "account"
+    /** booked 回路的方向小类（v1.0.15）：转账小类/借贷方向，入账通知定金额符号用，与分类 child 分开传。 */
+    const val KEY_DIRECTION = "direction"
 
     // ---------- 序列化 ----------
 
