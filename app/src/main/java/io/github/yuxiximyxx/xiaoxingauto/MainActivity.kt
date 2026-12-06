@@ -20,11 +20,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -89,6 +91,21 @@ import java.util.Locale
  * 行内文字，不再用长 Toast 浮在页面上压住下一节标题；
  * ③说明文字瘦身：页首简介只留两句、使用说明整卡默认
  * 折叠、磁贴说明压成一行，分组节奏按 §3 收紧。
+ *
+ * v1.0.12 设置页视觉三修（真机截图实证）：①导航条仍读作
+ * 实色带——真因不是背景两色（窗口/页面背景同为 surface），
+ * 是 miuix Scaffold 的 PaddingValues 默认含 systemBars 底
+ * inset，旧代码把它整包 padding 到 LazyColumn 上，列表视口
+ * 底边被顶在手势条之上、永远画不到其下，且 contentPadding
+ * 又叠了一份导航 inset（双重让位）。改：Scaffold 的 padding
+ * 只取顶边给列表边界，底 inset 只由 contentPadding 让位一
+ * 次，列表本体延伸到窗口底边、内容可滚到手势条之下。
+ * ②账户分组改默认折叠（§5，推翻 v1.0.9 的平铺旧决定）：
+ * 组头 = 组名 + 账户数 + 箭头，点开才见账户行与编辑钮；
+ * 同步状态/心跳行仍在折叠区外常驻。③编辑钮统一规格
+ * （§11）：改名/删组/删除走同一 EditTextButton（64×40dp、
+ * 圆角 16dp 写死、间距 8dp），输入框旁的主按钮与输入框
+ * 同高对齐。
  */
 class MainActivity : ComponentActivity() {
 
@@ -127,8 +144,18 @@ private fun SettingsScreen() {
     // 沉浸满铺（规范 §1）：页面底色先铺满整个窗口（含状态
     // 栏/导航条之下），窗口背景也刷成同一底色——滚动回弹或
     // 组合未画到的边缘都不会露出异色实色带；顶栏透明，标
-    // 题区与页面是同一面。内容仍按 Scaffold 的 insets 让位
-    // （固定顶栏页的标准形态）。
+    // 题区与页面是同一面。
+    //
+    // v1.0.12 纠正列表边界的让位方式：miuix Scaffold 给的
+    // PaddingValues 默认含 systemBars 的底 inset，旧代码把
+    // 它整包 .padding(padding) 到 LazyColumn 上——列表的布
+    // 局边界底边被顶在手势条之上，内容永远画不到手势条之
+    // 下，那片区域只剩静止的平背景，真机上读作一条实色带；
+    // 且 contentPadding 里又叠了一份导航 inset，等于让位两
+    // 次。本版：Scaffold 的 padding 只取顶边（顶栏让位口径
+    // 不变），列表本体 fillMaxSize 延伸到窗口底边，底 inset
+    // 只由 contentPadding 让位一次——卡片能滚到手势条之下，
+    // 滚到底时最后一项仍完整露出（§1 + §3）。
     val surface = MiuixTheme.colorScheme.surface
     val view = LocalView.current
     SideEffect {
@@ -151,7 +178,7 @@ private fun SettingsScreen() {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(top = padding.calculateTopPadding()),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -432,10 +459,12 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
             )
         }
 
-        // 新增分组（手动组）
+        // 新增分组（手动组）。行高取输入框的固有高度、按钮
+        // fillMaxHeight 与输入框同高对齐（v1.0.12，§11）。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Max)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -447,15 +476,20 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = {
-                val name = newGroupName.trim()
-                if (name.isNotEmpty() &&
-                    config.accountGroups.none { it.name == name }
-                ) {
-                    replaceGroups(config.accountGroups + AccountGroup(name, emptyList()))
-                    newGroupName = ""
-                }
-            }) { Text(text = "加分组") }
+            Button(
+                modifier = Modifier.fillMaxHeight(),
+                minHeight = 48.dp,
+                cornerRadius = 16.dp,
+                onClick = {
+                    val name = newGroupName.trim()
+                    if (name.isNotEmpty() &&
+                        config.accountGroups.none { it.name == name }
+                    ) {
+                        replaceGroups(config.accountGroups + AccountGroup(name, emptyList()))
+                        newGroupName = ""
+                    }
+                },
+            ) { Text(text = "加分组") }
         }
 
         DefaultAccountRow("微信默认账户", config.wechatAccount, pickFor == "wx") {
@@ -484,10 +518,35 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
 }
 
 /**
- * 单个账户分组的编辑块：组标题行 + 组内账户行。同步组
- * （[AccountGroup.synced]）整组只读——内容以小星为准，下次
- * 同步整组替换；手动组可改组名、删组、组内增删账户。账户名
- * 全局唯一（确认窗与默认账户都按名字指认），添加时跨组查重。
+ * 行内编辑钮的统一规格（v1.0.12，规范 §11）：设置页里
+ * 改名 / 删组 / 删除这类低强调编辑动作全走这一处——高
+ * 40dp（行内档下限）、宽 64dp 等宽、圆角 16dp 写死、字号
+ * 走 miuix 默认。旧版各钮裸用 miuix 默认（minWidth 58dp +
+ * 按内容自适应），同排钮被撑得宽高不一、参差不齐。
+ */
+@Composable
+private fun EditTextButton(text: String, onClick: () -> Unit) {
+    TextButton(
+        text = text,
+        onClick = onClick,
+        modifier = Modifier.width(64.dp),
+        cornerRadius = 16.dp,
+        minHeight = 40.dp,
+    )
+}
+
+/**
+ * 单个账户分组的编辑块（v1.0.12 改默认折叠，规范 §5）：
+ * 组头一行 = 组名 + 账户数摘要 +（同步标）+ 展开箭头，
+ * 整行可点；默认收起，点开才显示组内账户行与全部编辑钮
+ * （推翻 v1.0.9「账户区高频查看、一级平铺」的旧决定——
+ * 小乐真机点名：一大串平铺太乱）。展开状态只在内存里、
+ * 按组名记，同步整组替换后不串位。
+ *
+ * 同步组（[AccountGroup.synced]）整组只读——内容以小星
+ * 为准，下次同步整组替换；手动组可改组名、删组、组内增
+ * 删账户。账户名全局唯一（确认窗与默认账户都按名字指
+ * 认），添加时跨组查重。
  */
 @Composable
 private fun AccountGroupEditor(
@@ -497,14 +556,17 @@ private fun AccountGroupEditor(
     onRemoveGroup: () -> Unit,
 ) {
     val context = LocalContext.current
+    var expanded by remember(group.name) { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(group.name) }
     var newAccount by remember { mutableStateOf("") }
 
+    // 组头（折叠态只见这一行）
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -519,21 +581,44 @@ private fun AccountGroupEditor(
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.primary,
             )
-        } else {
-            TextButton(
-                text = if (renaming) "收起" else "改名",
-                onClick = {
-                    renameText = group.name
-                    renaming = !renaming
-                },
-            )
-            TextButton(text = "删组", onClick = onRemoveGroup)
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = "${group.accounts.size} 个账户",
+            fontSize = 13.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = if (expanded) "▲" else "▼",
+            fontSize = 13.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+    }
+    if (!expanded) return
+
+    // 组级编辑钮（仅手动组）：改名 / 删组，统一规格、间距 8dp
+    if (!group.synced) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(modifier = Modifier.weight(1f))
+            EditTextButton(text = if (renaming) "收起" else "改名") {
+                renameText = group.name
+                renaming = !renaming
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            EditTextButton(text = "删组", onClick = onRemoveGroup)
         }
     }
     if (renaming && !group.synced) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Max)
                 .padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -545,15 +630,20 @@ private fun AccountGroupEditor(
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = {
-                val name = renameText.trim()
-                if (name.isNotEmpty() &&
-                    (name == group.name || config.accountGroups.none { it.name == name })
-                ) {
-                    onReplaceGroup(group.copy(name = name))
-                    renaming = false
-                }
-            }) { Text(text = "保存") }
+            Button(
+                modifier = Modifier.fillMaxHeight(),
+                minHeight = 48.dp,
+                cornerRadius = 16.dp,
+                onClick = {
+                    val name = renameText.trim()
+                    if (name.isNotEmpty() &&
+                        (name == group.name || config.accountGroups.none { it.name == name })
+                    ) {
+                        onReplaceGroup(group.copy(name = name))
+                        renaming = false
+                    }
+                },
+            ) { Text(text = "保存") }
         }
     }
     if (group.accounts.isEmpty()) {
@@ -585,18 +675,15 @@ private fun AccountGroupEditor(
                 }
             }
             if (!group.synced) {
-                TextButton(
-                    text = "删除",
-                    onClick = {
-                        if (config.accounts.size <= 1) {
-                            Toast.makeText(context, "至少保留一个账户", Toast.LENGTH_SHORT).show()
-                        } else {
-                            onReplaceGroup(
-                                group.copy(accounts = group.accounts - acc),
-                            )
-                        }
-                    },
-                )
+                EditTextButton(text = "删除") {
+                    if (config.accounts.size <= 1) {
+                        Toast.makeText(context, "至少保留一个账户", Toast.LENGTH_SHORT).show()
+                    } else {
+                        onReplaceGroup(
+                            group.copy(accounts = group.accounts - acc),
+                        )
+                    }
+                }
             }
         }
     }
@@ -604,6 +691,7 @@ private fun AccountGroupEditor(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Max)
                 .padding(horizontal = 28.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -615,13 +703,18 @@ private fun AccountGroupEditor(
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(onClick = {
-                val name = newAccount.trim()
-                if (name.isNotEmpty() && name !in config.accounts) {
-                    onReplaceGroup(group.copy(accounts = group.accounts + name))
-                    newAccount = ""
-                }
-            }) { Text(text = "添加") }
+            Button(
+                modifier = Modifier.fillMaxHeight(),
+                minHeight = 48.dp,
+                cornerRadius = 16.dp,
+                onClick = {
+                    val name = newAccount.trim()
+                    if (name.isNotEmpty() && name !in config.accounts) {
+                        onReplaceGroup(group.copy(accounts = group.accounts + name))
+                        newAccount = ""
+                    }
+                },
+            ) { Text(text = "添加") }
         }
     }
 }
@@ -766,15 +859,13 @@ private fun CategoryListEditor(
                 color = MiuixTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                text = "删除",
-                onClick = { onDelete(idx) },
-            )
+            EditTextButton(text = "删除") { onDelete(idx) }
         }
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Max)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -794,17 +885,22 @@ private fun CategoryListEditor(
             singleLine = true,
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Button(onClick = {
-            val p = newParent.trim()
-            val c = newChild.trim()
-            if (p.isNotEmpty() && c.isNotEmpty() &&
-                categories.none { it.parent == p && it.child == c }
-            ) {
-                onAdd(CategoryPair(p, c))
-                newParent = ""
-                newChild = ""
-            }
-        }) { Text(text = "添加") }
+        Button(
+            modifier = Modifier.fillMaxHeight(),
+            minHeight = 48.dp,
+            cornerRadius = 16.dp,
+            onClick = {
+                val p = newParent.trim()
+                val c = newChild.trim()
+                if (p.isNotEmpty() && c.isNotEmpty() &&
+                    categories.none { it.parent == p && it.child == c }
+                ) {
+                    onAdd(CategoryPair(p, c))
+                    newParent = ""
+                    newChild = ""
+                }
+            },
+        ) { Text(text = "添加") }
     }
 }
 
@@ -836,10 +932,9 @@ private fun MerchantMemorySection(config: Config, persist: (Config) -> Unit) {
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
-                    TextButton(
-                        text = "删除",
-                        onClick = { persist(config.copy(merchantMemory = config.merchantMemory - merchant)) },
-                    )
+                    EditTextButton(text = "删除") {
+                        persist(config.copy(merchantMemory = config.merchantMemory - merchant))
+                    }
                 }
             }
             TextButton(

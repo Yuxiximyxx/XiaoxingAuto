@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.11-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.12-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.11-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.12-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,18 +68,18 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.11
-          name: XiaoxingAuto 1.0.11 — 通知图标换 ¥ + 自检改诚实口径 + 探针加 LSPosed 铁证通道
+          tag_name: v1.0.12
+          name: XiaoxingAuto 1.0.12 — 设置页视觉三修：导航条真沉浸 + 账户分组默认折叠 + 编辑钮统一
           body: |
-            ## 小星自动记账 1.0.11
+            ## 小星自动记账 1.0.12
 
-            按 v1.0.10 真机反馈修三项：
+            只修设置页视觉（同步/记账/通知逻辑零改动），按 v1.0.10 设置页真机截图三报：
 
-            - **实况通知图标换 ¥**：通知 smallIcon 从书本图标换成人民币符号（¥ 字形矢量图）——灵动胶囊左侧的图标位显示的就是这张图，换成 ¥ 一眼知道是记账提醒。普通通知与实况通知两条路径都换。
-            - **Scheme 自检改诚实口径**：旧版拿清单第一个账户发 0.01 自检，同步没成功时那是种子名（如「储蓄卡」——分组名不是账户），小星只会弹「请选择账户」，自检形同虚设。本版：账户从未同步成功时，自检按钮不发投递，直接在卡内报「账户未同步，自检无法进行——先让同步跑通」；同步成功后自检才可用，且用同步回来的真实账户名发 0.01 自检（预填页应能预选上该账户）。
-            - **同步探针加铁证通道**：v1.0.10 的双入口 + 心跳在真机导出日志里仍无任何 [sync] 行。本版给探针加一条无条件通道：install 调起、存活确认（attach / 首个页面）、每一轮同步的 stage 结果（开始/成功读到几个账户/失败卡在 class/box/query/fields/send 哪一环）同时直写 LSPosed 日志（XposedBridge.log，前缀「XiaoxingAuto[探针铁证]」），不经任何 Provider 投递链。同步逻辑本身没动，只加取证。
+            - **导航条真沉浸**：v1.0.10 把背景满铺同色后，底部手势条区域仍读作一条实色带。真因不是背景两色（窗口背景与页面背景同为 miuix surface，已核同色）——是 miuix Scaffold 给的 PaddingValues 默认含系统栏的底部 inset，旧代码把它整包压到 LazyColumn 上：列表的布局边界底边被顶在手势条之上，内容永远画不到手势条之下，那片区域只有静止的平背景；而且列表自己的 contentPadding 又叠了一份导航条 inset，等于让位了两次。本版：Scaffold 的 padding 只取顶边（顶栏让位不变），列表本体延伸到窗口底边、卡片能滚到手势条之下，底部 inset 只由 contentPadding 让位一次（导航 inset + 24dp，滚到底最后一项仍完整露出）。
+            - **账户分组默认折叠**：旧版所有分组全展开平铺，一大串压在页面里。本版每组默认收起，组头一行只显示组名 +「N 个账户」+ 展开箭头，点开才显示组内账户与编辑按钮（改名/删组/增删账户）；同步状态行与探针心跳行仍在折叠区之外、常驻可见。
+            - **编辑按钮统一**：改名/删组/删除（分类与商户记忆里的删除同规）统一走一个规格：高 40dp、宽 64dp 等宽、圆角 16dp 写死、同排间距 8dp，不再各用 miuix 默认尺寸被内容撑得参差；输入框旁的添加/保存/加分组按钮改与输入框同高对齐。
 
             作用域：微信、支付宝、小星记账（只读）。
 
-            ⚠️ 未真机验证：请验——①装后强停小星再打开一次，然后导一份 **LSPosed 模块日志**发回来：里面应有「XiaoxingAuto[探针铁证]」开头的行；有行 = hook 在小星进程里跑了且能看到卡在哪一环，一行都没有 = hook 根本没在这个进程执行（与同步逻辑无关，是入口/作用域/进程重启层面的事）。②同步跑通后回设置页点自检，应能用真实账户发出、且小星预填页预选上账户；未同步时点自检应直接报「账户未同步」。③记一笔看灵动胶囊左侧图标是否变成 ¥。
+            ⚠️ 未真机验证：请验——①设置页滑到底：内容应能滚到手势条之下、不再有静止实色带，最后一项完整露出；②账户清单各分组默认收起、点组头展开/收起正常，同步状态行与心跳行一直在最上方；③展开任意分组：改名/删组/删除按钮等宽同高，输入框与添加按钮同高。
           files: dist/*.apk
