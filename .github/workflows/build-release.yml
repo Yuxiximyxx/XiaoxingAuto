@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.4-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.5-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.4-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.5-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,20 +68,20 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.4
-          name: XiaoxingAuto 1.0.4 — 加固账单页 JS 取文
+          tag_name: v1.0.5
+          name: XiaoxingAuto 1.0.5 — 账单页逐源试解析
           body: |
-            ## 小星自动记账 1.0.4（第 5 次迭代）
+            ## 小星自动记账 1.0.5（第 6 次迭代）
 
-            加固微信账单页 JS 取文：1.0.3 真机日志实证，控件已找对（com.tencent.mm.ui.widget.MMWebView）、evaluateJavascript 调用也通了，但旧脚本只读 document.body.innerText，在 tenpay 账单详情页（从微信支付模板消息点进的 SPA）上三次扫描全返回空，没有弹窗。
+            修微信账单页「取到正文却没弹窗」：1.0.4 真机日志实证，tenpay 账单详情页正文已经捞到了——innerText 只有 3 字/191 字、textContent 有 20000 字（被旧上限截断）、页面 HTML 有 102KB——但旧逻辑按 inner → text → frames 取第一个非空，inner 几个字就被选去喂解析器，账单主体数据其实在 textContent 里，解析自然未命中。
 
-            - 取文脚本升级：一次返回一个 JSON——readyState、页面地址与标题、三路正文（body.innerText、body.textContent、同源子 frame 的 textContent 拼接，跨源 frame 跳过并计数）、frame 总数与页面 HTML 长度；正文按 innerText → textContent → 子 frame 的顺序取第一个非空的；
-            - 空结果不再停链：JS 返回全空时继续试下一个 WebView 候选，同一候选靠后续扫描重试；扫描窗口从 10 秒延长到 15 秒（0.6/2/4/7/10/15 秒），readyState 没到 complete 或正文为空都不算最终未命中；
-            - 诊断加强：每次 JS 返回记一行摘要（readyState、正文来源、各字段长度、frame 数与跳过数、HTML 长度、标题），未命中原因据此写清，下一轮能区分是时机问题还是结构问题；
-            - 候选排序与逐个试、控件树转储、通知通道、账单页判定、去重、确认窗、设置与 1.0.3 相同。
+            - 逐源试解析：innerText、textContent、子 frame 三个正文源逐个喂解析器（按长度从大到小试），任一源命中即停，不再「第一个非空就定稿」；
+            - textContent 的脚本内截断上限从 20000 提到 100000 字（inner/frames 维持 20000，控制回调体积）；
+            - 解析全败必打证据：[page-miss] 日志带最长源前 600 字原文摘录 + 解析器失败细节（找到的金额候选及原文片段、账单语义关键词命中情况、被哪条门控拦下），下一轮直接照原文定案；
+            - 候选排序与逐个试、控件树转储、扫描时点（0.6/2/4/7/10/15 秒）、通知通道、去重、确认窗、设置与 1.0.4 相同。
 
             作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。装后请强停微信再验。
 
-            ⚠️ 未真机验证：请验微信账单详情页打开一笔旧账单能不能弹确认窗；若仍不行，把设置页「诊断日志」复制回传——看 [page-js] 摘要行里的 readyState、htmlLen、frames 数，就能定案是时机问题还是结构问题。
+            ⚠️ 未真机验证：请验微信账单详情页打开那笔 tenpay 旧账单能不能弹确认窗、金额/商户/交易时间对不对；若仍不行，把设置页「诊断日志」复制回传——这次 [page-miss] 里应能直接看到金额在原文里长什么样、被哪条门控拦下。
 
           files: dist/*.apk

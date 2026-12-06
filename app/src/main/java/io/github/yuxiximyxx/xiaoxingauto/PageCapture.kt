@@ -73,6 +73,21 @@ import java.util.concurrent.ConcurrentHashMap
  *   各字段长度、frame 数、htmlLen），未命中原因据此写清，
  *   下一轮能区分是时机问题还是结构问题。
  *
+ * v1.0.5 的修法（真机日志实证：v1.0.4 在 tenpay 账单详情页
+ * 已取到正文——16:22:43 inner 只有 3 字、text 有 20000 字
+ * （被脚本内上限截断）、htmlLen 94897；16:22:46 inner 191
+ * 字、text 仍 20000 字、htmlLen 102432——但仍未弹窗）：
+ * 定案是正文喂错了源：旧选取顺序 inner → text → frames 取
+ * 第一个非空，inner 几个字就被选去喂解析器，账单主体数据
+ * 其实在 text 里。本版改为：
+ * - 三个源**逐个**喂解析器（按长度从大到小试），任一源命中
+ *   即停，不再「第一个非空就定稿」；
+ * - text 的脚本内截断从 20000 提到 100000（inner/frames
+ *   维持 20000，控制回调体积）；
+ * - 三个源都未命中时，[page-miss] 必打**最长源前 600 字**
+ *   的原文摘录 + 解析器失败细节（金额候选、语义命中、被哪
+ *   条门控拦下），下一轮直接照原文定案。
+ *
  * 页面判定双条件不变：类名关键词只是初筛（wallet/bill/
  * cashier/pay/trade/order/h5/webview…），最终以文本里同时
  * 有金额与账单语义为准，不绑死任何混淆类名。
@@ -92,13 +107,16 @@ object PageCapture {
     private const val MISS_FINALIZE_DELAY_MS = 19_000L
 
     /**
-     * v1.0.4 取文脚本：一次返回一个 JSON 字符串——页面状态
-     * （readyState、href、title）、三路正文（body.innerText、
-     * body.textContent、同源子 frame 的 textContent 拼接，
-     * 跨源 frame 跳过并计数）、frame 总数与 outerHTML 长度。
-     * v1.0.3 只取 innerText，在 tenpay 账单详情 SPA 上三次
-     * 全空（内容未渲染完、或正文在子 frame 里）。各正文字段
-     * 在脚本里截到 20000 字，防超长页撑爆回调通道。
+     * 取文脚本（v1.0.4 起）：一次返回一个 JSON 字符串——页面
+     * 状态（readyState、href、title）、三路正文
+     * （body.innerText、body.textContent、同源子 frame 的
+     * textContent 拼接，跨源 frame 跳过并计数）、frame 总数
+     * 与 outerHTML 长度。v1.0.3 只取 innerText，在 tenpay
+     * 账单详情 SPA 上三次全空（内容未渲染完、或正文在子
+     * frame 里）。截断上限：inner/frames 各 20000 字防超长页
+     * 撑爆回调通道；text 在 v1.0.5 提到 100000 字——v1.0.4
+     * 真机实证账单主体数据在 text 里且被 20000 截断，逐源试
+     * 解析需要它尽量完整。
      */
     private val JS_SCRIPT = """
         (function(){
@@ -109,7 +127,7 @@ object PageCapture {
           try { out.title = document.title || ''; } catch(e){}
           try { out.htmlLen = document.documentElement ? document.documentElement.outerHTML.length : 0; } catch(e){}
           try { out.inner = cap(document.body ? document.body.innerText : '', 20000); } catch(e){}
-          try { out.text = cap(document.body ? document.body.textContent : '', 20000); } catch(e){}
+          try { out.text = cap(document.body ? document.body.textContent : '', 100000); } catch(e){}
           var wins = [];
           try {
             var fs = window.frames;
@@ -145,17 +163,20 @@ object PageCapture {
         val frameSkipped: Int,
         val htmlLen: Int,
     ) {
-        /** 正文按 inner → text → frames 的顺序取第一个非空，返回（来源, 正文）；全空返回 null。 */
-        fun bodyText(): Pair<String, String>? {
-            if (inner.isNotBlank()) return "inner" to inner
-            if (text.isNotBlank()) return "text" to text
-            if (frames.isNotBlank()) return "frames" to frames
-            return null
-        }
+        /**
+         * 非空正文源清单（来源名, 正文），按长度从大到小排。
+         * v1.0.5 起逐源试解析：v1.0.4 按 inner → text →
+         * frames 取第一个非空，结果 inner 几个字就被选走、
+         * 账单主体所在的 text 没机会进解析器。
+         */
+        fun sources(): List<Pair<String, String>> =
+            listOf("inner" to inner, "text" to text, "frames" to frames)
+                .filter { it.second.isNotBlank() }
+                .sortedByDescending { it.second.length }
 
-        /** 诊断摘要一行：readyState、正文来源、各字段长度、frame 数、htmlLen。 */
+        /** 诊断摘要一行：readyState、最长正文源、各字段长度、frame 数、htmlLen。 */
         fun summary(): String =
-            "readyState=$readyState 正文来源=${bodyText()?.first ?: "无"} " +
+            "readyState=$readyState 正文来源=${sources().firstOrNull()?.first ?: "无"} " +
                 "inner=${inner.length} text=${text.length} frames=${frames.length} " +
                 "frameCount=$frameCount frameSkipped=$frameSkipped htmlLen=$htmlLen title=$title"
     }
@@ -209,6 +230,13 @@ object PageCapture {
 
         /** 最近一次 JS 取文的结果描述，进未命中日志区分原因。 */
         var lastJsInfo: String = "没找到 WebView"
+
+        /**
+         * 最近一次「取到正文但逐源解析均未命中」时最长源的
+         * 原文（v1.0.5）：未命中日志拿它打前 600 字摘录，
+         * 下一轮直接照原文看金额长什么样。
+         */
+        var lastSourceExcerpt: String = ""
     }
 
     private val seenClasses = ConcurrentHashMap.newKeySet<String>()
@@ -281,7 +309,12 @@ object PageCapture {
         list.add(Runnable {
             if (!state.triggered && !state.missLogged && state.finalScan) {
                 state.missLogged = true
-                logMiss(activity, "扫描结束仍未命中；JS 取文：${state.lastJsInfo}", emptyList())
+                logMiss(
+                    activity,
+                    "扫描结束仍未命中；JS 取文：${state.lastJsInfo}",
+                    emptyList(),
+                    state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+                )
             }
         }.also { handler.postDelayed(it, MISS_FINALIZE_DELAY_MS) })
     }
@@ -335,7 +368,13 @@ object PageCapture {
         }
         if (last && state.jsPending == 0 && !state.missLogged) {
             state.missLogged = true
-            logMiss(activity, "${outcome.reason}；JS 取文：${state.lastJsInfo}", items)
+            val detailSuffix = if (outcome.detail.isNotBlank()) "（${outcome.detail}）" else ""
+            logMiss(
+                activity,
+                "${outcome.reason}$detailSuffix；JS 取文：${state.lastJsInfo}",
+                items,
+                state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+            )
         }
     }
 
@@ -361,8 +400,19 @@ object PageCapture {
         )
     }
 
-    private fun logMiss(activity: Activity, reason: String, items: List<TextItem>) {
-        val excerpt = items.joinToString(" | ") { it.text.trim() }.take(400)
+    /**
+     * 未命中日志。[excerptOverride] 非空时用它打摘录（v1.0.5：
+     * JS 逐源解析全败时传最长源原文，打前 600 字）；否则用
+     * 原生文本行拼摘录（前 400 字）。
+     */
+    private fun logMiss(
+        activity: Activity,
+        reason: String,
+        items: List<TextItem>,
+        excerptOverride: String? = null,
+    ) {
+        val excerpt = excerptOverride?.replace('\n', ' ')?.take(600)
+            ?: items.joinToString(" | ") { it.text.trim() }.take(400)
         DiagLog.log(
             activity, "page-miss",
             "${activity.javaClass.name} 未命中：$reason；原文摘录：$excerpt",
@@ -521,7 +571,7 @@ object PageCapture {
                 }
                 val payload = parseJsPayload(raw)
                 val pageUrl = payload?.href?.takeIf { it.isNotBlank() } ?: url
-                val body = payload?.bodyText()
+                val sources = payload?.sources().orEmpty()
                 // 每次 JS 返回都记一行摘要：下一轮靠它区分是
                 // 时机问题（readyState 未 complete、正文全空）
                 // 还是结构问题（htmlLen 很大但三路正文都空）。
@@ -530,7 +580,7 @@ object PageCapture {
                     "${activity.javaClass.name} 候选[$index/${sorted.size}] $wvClass " +
                         (payload?.summary() ?: "JS 返回无法解析（原始长度 ${(raw ?: "").length}）"),
                 )
-                if (body == null) {
+                if (sources.isEmpty()) {
                     // 全空不算这个候选可用：继续试下一个候选，
                     // 本候选靠后续扫描（窗口已延长到 15 秒）重试。
                     state.lastJsInfo = if (payload != null) {
@@ -545,25 +595,52 @@ object PageCapture {
                     return@evalJsText
                 }
                 state.evalChainActive = false
-                val (bodySource, text) = body
-                state.lastJsInfo = "JS 返回正文 ${text.length} 字（来源=$bodySource" +
+                // v1.0.5：逐源试解析——inner/text/frames 按长度
+                // 从大到小逐个喂解析器，任一源命中即停。
+                // v1.0.4 只取第一个非空源，inner 几个字就定稿，
+                // 账单主体所在的 text 根本没进解析器。
+                val failNotes = ArrayList<String>()
+                var hitBill: ParsedBill? = null
+                var hitSource = ""
+                for ((srcName, srcText) in sources) {
+                    val merged = ArrayList(baseItems)
+                    srcText.split('\n').map { it.trim() }.filter { it.isNotBlank() }
+                        .forEach { merged.add(TextItem(it, 0f)) }
+                    val o = BillPageParser.parse(merged)
+                    if (o.bill != null) {
+                        hitBill = o.bill
+                        hitSource = srcName
+                        break
+                    }
+                    failNotes.add(
+                        "[$srcName ${srcText.length}字] ${o.reason}" +
+                            if (o.detail.isNotBlank()) "（${o.detail}）" else "",
+                    )
+                }
+                val jsDesc = "webview=$wvClass url=$pageUrl" +
                     (payload?.let {
                         "，readyState=${it.readyState}，htmlLen=${it.htmlLen}，frames=${it.frameCount}"
-                    } ?: "") +
-                    "；webview=$wvClass url=$pageUrl）"
-                logJsInfoOnce(
-                    activity, state, wvClass, pageUrl,
-                    "JS 返回正文 ${text.length} 字（来源=$bodySource）",
-                )
-                val merged = ArrayList(baseItems)
-                text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
-                    .forEach { merged.add(TextItem(it, 0f)) }
-                val outcome = BillPageParser.parse(merged)
-                if (outcome.bill != null) {
-                    onHit(activity, source, state, outcome.bill)
+                    } ?: "")
+                if (hitBill != null) {
+                    state.lastJsInfo = "JS 返回正文，来源=$hitSource 解析命中（$jsDesc）"
+                    logJsInfoOnce(
+                        activity, state, wvClass, pageUrl,
+                        "JS 返回正文（来源=$hitSource）并解析命中",
+                    )
+                    onHit(activity, source, state, hitBill)
                 } else {
-                    state.lastJsInfo += "；解析未命中：${outcome.reason}"
-                    maybeLogMissFromJs(activity, state, "${outcome.reason}（WebView 文本）", merged)
+                    // 三个源都未命中：最长源原文存下，未命中日志
+                    // 打它的前 600 字摘录 + 逐源失败细节（金额
+                    // 候选、语义命中、被哪条门控拦下），下一轮
+                    // 直接照原文定案。
+                    val detail = failNotes.joinToString("；")
+                    state.lastSourceExcerpt = sources.first().second
+                    state.lastJsInfo = "JS 取到正文但逐源解析均未命中：$detail（$jsDesc）"
+                    logJsInfoOnce(
+                        activity, state, wvClass, pageUrl,
+                        "JS 取到正文但逐源解析均未命中",
+                    )
+                    maybeLogMissFromJs(activity, state, "逐源解析均未命中：$detail", baseItems)
                 }
             },
             onError = { e ->
@@ -591,7 +668,12 @@ object PageCapture {
     ) {
         if (!state.finalScan || state.missLogged || state.triggered) return
         state.missLogged = true
-        logMiss(activity, "$reason；JS 取文：${state.lastJsInfo}", items)
+        logMiss(
+            activity,
+            "$reason；JS 取文：${state.lastJsInfo}",
+            items,
+            state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+        )
     }
 
     /** 每个疑似页面只记一行 JS 通道概况：WebView 类名 + URL + 结果。 */

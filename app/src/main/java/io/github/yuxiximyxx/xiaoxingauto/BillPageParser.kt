@@ -34,7 +34,13 @@ data class ParsedBill(
  */
 object BillPageParser {
 
-    data class Outcome(val bill: ParsedBill?, val reason: String)
+    /**
+     * 解析结果。[detail] 是失败诊断细节（v1.0.5 加）：找到的
+     * 金额候选列表（值+原文片段）、账单语义关键词命中情况、
+     * 被哪条门控拦下——未命中时随 [page-miss] 日志打出，是
+     * 下一轮定案的关键证据。
+     */
+    data class Outcome(val bill: ParsedBill?, val reason: String, val detail: String = "")
 
     private val SEMANTIC_KEYWORDS = listOf(
         "交易单号", "商户单号", "订单号", "支付时间", "交易时间",
@@ -83,12 +89,8 @@ object BillPageParser {
 
     fun parse(items: List<TextItem>): Outcome {
         val lines = items.map { it.text.trim() }.filter { it.isNotBlank() }
-        if (lines.isEmpty()) return Outcome(null, "页面无文本")
+        if (lines.isEmpty()) return Outcome(null, "页面无文本", "文本行 0 条")
         val joined = lines.joinToString(" ")
-
-        if (REFUND_MARKERS.any { joined.contains(it) }) {
-            return Outcome(null, "退款账单，按既定口径不自动记")
-        }
 
         // 金额候选（带下标与字号，供主金额挑选与商户邻近定位）
         val candidates = ArrayList<AmountCandidate>()
@@ -109,13 +111,37 @@ object BillPageParser {
                 )
             }
         }
+
+        // 失败诊断细节（v1.0.5）：金额候选长什么样、语义关键词
+        // 命中了哪些——未命中时随日志打出，下一轮照此定案。
+        val semHits = SEMANTIC_KEYWORDS.filter { joined.contains(it) }
+        val semDesc = if (semHits.isEmpty()) {
+            "语义关键词命中：无"
+        } else {
+            "语义关键词命中：${semHits.joinToString("/")}"
+        }
+        val candDesc = if (candidates.isEmpty()) {
+            "金额候选：无"
+        } else {
+            val shown = candidates.take(8).joinToString("、") { c ->
+                val snippet = items.getOrNull(c.itemIndex)?.text?.trim()?.take(24).orEmpty()
+                "${c.value}←「$snippet」"
+            }
+            val more = if (candidates.size > 8) "…共 ${candidates.size} 个" else ""
+            "金额候选 ${candidates.size} 个：$shown$more"
+        }
+        val detail = "$semDesc；$candDesc"
+
+        if (REFUND_MARKERS.any { joined.contains(it) }) {
+            return Outcome(null, "退款账单，按既定口径不自动记", "被门控[退款页]拦下；$detail")
+        }
         if (candidates.size >= 6 && LIST_MARKERS.any { joined.contains(it) }) {
-            return Outcome(null, "疑似账单列表页（金额候选 ${candidates.size} 个），跳过")
+            return Outcome(null, "疑似账单列表页（金额候选 ${candidates.size} 个），跳过", "被门控[列表页]拦下；$detail")
         }
-        if (SEMANTIC_KEYWORDS.none { joined.contains(it) }) {
-            return Outcome(null, "缺账单语义关键词")
+        if (semHits.isEmpty()) {
+            return Outcome(null, "缺账单语义关键词", "被门控[无语义]拦下；$detail")
         }
-        if (candidates.isEmpty()) return Outcome(null, "没找到金额")
+        if (candidates.isEmpty()) return Outcome(null, "没找到金额", "被门控[无金额]拦下；$detail")
 
         // 主金额：带符号/¥ 的候选里取字号最大者；都没有才看全部候选
         val signed = candidates.filter { it.hasSymbol }
@@ -146,6 +172,7 @@ object BillPageParser {
                 timeMillis = time,
             ),
             "命中",
+            detail,
         )
     }
 
