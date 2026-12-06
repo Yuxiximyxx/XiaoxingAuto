@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 入账成功实况通知 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 支付 App 在后台时用全屏 Intent 通知兜底拉起确认窗 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+    <application
+        android:label="@string/app_name"
+        android:description="@string/app_subtitle"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:extractNativeLibs="false"
+        android:enableOnBackInvokedCallback="false"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.XiaoxingAuto">
+
+        <activity
+            android:name=".MainActivity"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|fontScale|fontWeightAdjustment|keyboard|layoutDirection|locale|mcc|navigation|smallestScreenSize|touchscreen|uiMode"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+        </activity>
+
+        <!-- 识别到支付后弹出的确认窗：由微信/支付宝进程侧拉起，
+             必须 exported。透明主题 + 不进最近任务，形态接近小星
+             自带自动记账的确认弹窗。 -->
+        <activity
+            android:name=".ConfirmActivity"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|fontScale|fontWeightAdjustment|keyboard|layoutDirection|locale|mcc|navigation|smallestScreenSize|touchscreen|uiMode"
+            android:theme="@style/Theme.XiaoxingAuto.Translucent"
+            android:exported="true" />
+
+        <!-- 配置直供（荣耀工具箱 v1.6.5 起的已验范式）：hook 在
+             微信/支付宝进程里经 call("get") 读配置（带缓存、
+             异步刷新，不在通知回调里同步敲 binder）。配置不含
+             敏感信息，exported、不做调用方校验；除 call("get")
+             外不提供任何读写方法。 -->
+        <provider
+            android:name=".ConfigProvider"
+            android:authorities="io.github.yuxiximyxx.xiaoxingauto.config"
+            android:exported="true" />
+
+        <!-- Xposed Module 声明（传统 API）。作用域只有微信与
+             支付宝两个支付 App（外加本应用，LSPosed 惯例）；
+             小星记账不在作用域内——入账只走它的官方
+             xxjz://api/create 接口，不 hook 它（它有加固）。 -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="微信/支付宝付款后识别金额与商户，弹确认窗选好分类账户，一键经小星记账官方 URL Scheme 入账。" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposedscope" />
+    </application>
+
+</manifest>
