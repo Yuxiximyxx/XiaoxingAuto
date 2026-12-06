@@ -15,8 +15,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -78,6 +82,13 @@ import java.util.Locale
  * 底部留白 = 导航 inset + 24dp）、卡片间隙 12dp、长清单
  * （分类/商户记忆）默认折叠；账户区是高频查看项（同步状态
  * 与默认账户）保留一级平铺。
+ *
+ * v1.0.10 真机反馈再修沉浸与杂乱：①背景改全屏满铺——
+ * 根 Box 与窗口背景都刷成 miuix surface、顶栏透明，系统
+ * 栏之下不再露出异色实色带（§1 红线）；②自检反馈改卡内
+ * 行内文字，不再用长 Toast 浮在页面上压住下一节标题；
+ * ③说明文字瘦身：页首简介只留两句、使用说明整卡默认
+ * 折叠、磁贴说明压成一行，分组节奏按 §3 收紧。
  */
 class MainActivity : ComponentActivity() {
 
@@ -113,8 +124,29 @@ private fun SettingsScreen() {
         ConfigStore.save(context, next)
     }
 
+    // 沉浸满铺（规范 §1）：页面底色先铺满整个窗口（含状态
+    // 栏/导航条之下），窗口背景也刷成同一底色——滚动回弹或
+    // 组合未画到的边缘都不会露出异色实色带；顶栏透明，标
+    // 题区与页面是同一面。内容仍按 Scaffold 的 insets 让位
+    // （固定顶栏页的标准形态）。
+    val surface = MiuixTheme.colorScheme.surface
+    val view = LocalView.current
+    SideEffect {
+        runCatching {
+            val act = view.context as? Activity ?: return@runCatching
+            act.window.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(surface.toArgb()),
+            )
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(surface),
+    ) {
     Scaffold(
-        topBar = { SmallTopAppBar(title = "小星自动记账") },
+        containerColor = surface,
+        topBar = { SmallTopAppBar(title = "小星自动记账", color = Color.Transparent) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
@@ -132,8 +164,7 @@ private fun SettingsScreen() {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "识别微信/支付宝的付款通知与账单详情页，弹确认窗选好分类账户后，经小星记账官方 URL Scheme 入账（不往小星里写任何数据）。" +
-                            "小星线的新功能先在独立版验通、再合进魔方；装了独立版就停用魔方里的小星自动记账，避免双重 hook。",
+                        text = "识别微信/支付宝的付款通知与账单详情页，弹确认窗选好分类账户后，经小星记账官方 URL Scheme 入账（不往小星里写任何数据）。",
                         fontSize = 14.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(16.dp),
@@ -170,8 +201,7 @@ private fun SettingsScreen() {
                         onCheckedChange = { persist(config.copy(billPageEnabled = it)) },
                     )
                     Text(
-                        text = "主动触发：在微信/支付宝账单页下拉控制中心，点「账单识别」磁贴可立即识别当前页（点一次扫一次，不做防重复）；" +
-                            "磁贴要先在控制中心编辑界面里把「账单识别」加进去才看得见。",
+                        text = "主动触发：账单页下拉控制中心点「账单识别」磁贴（先在控制中心编辑里添加），点一次扫一次、不防重复。",
                         fontSize = 13.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -237,22 +267,30 @@ private fun SettingsScreen() {
             }
 
             item {
-                SmallTitle(text = "使用说明")
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "1. 在 LSPosed 里启用本模块，作用域勾「微信」「支付宝」「小星记账」（小星只做只读账户同步与落账回查、绝不写它），然后强停一次这三个应用；\n" +
-                            "2. 在小星记账「设置 → 扩展功能」里开启 URL Scheme（入账走小星官方接口，不开记不进去）；\n" +
-                            "3. 账户优先用打开小星后自动同步回来的清单（状态看「账户清单」顶部一行）；同步不到时靠手动清单对齐——账户名和分类名要与小星里一模一样，小类和账户名必须在小星里已存在，对不上小星落不了账；\n" +
-                            "4. 付款后弹确认窗，选好分类账户点「记账」：模块把预填编辑页拉到小星，**还要在小星里点保存才真正落账**；提醒通知只表示「已打开小星、待保存」。落账与否由小星下次打开时的回查核对，结果记在诊断日志的 [verify] 行；\n" +
-                            "5. 打开账单详情页也会弹记账窗（账单页识别），可补记以前漏掉的账，入账时间用账单上的交易时间；下拉控制中心点「账单识别」磁贴可立即扫当前页一次，手动触发不做防重复；\n" +
-                            "6. 防重复（只管自动识别）：通知里同一笔 2 分钟内只弹一次；同一笔账单记过后 24 小时内不再弹，弹窗取消后 1 小时内不再弹；退款和红包不自动记。",
-                        fontSize = 14.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(16.dp),
-                    )
+                // 使用说明整卡默认折叠（规范 §5）：长文案不占
+                // 版面，标题行带摘要，想看再展开。
+                CollapsibleCard(
+                    title = "使用说明",
+                    summary = "作用域 / Scheme 开关 / 流程 / 防重复",
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        Text(
+                            text = "1. 在 LSPosed 里启用本模块，作用域勾「微信」「支付宝」「小星记账」（小星只做只读账户同步与落账回查、绝不写它），然后强停一次这三个应用；\n" +
+                                "2. 在小星记账「设置 → 扩展功能」里开启 URL Scheme（入账走小星官方接口，不开记不进去）；\n" +
+                                "3. 账户优先用打开小星后自动同步回来的清单（状态看「账户清单」顶部一行）；同步不到时靠手动清单对齐——账户名和分类名要与小星里一模一样，小类和账户名必须在小星里已存在，对不上小星落不了账；\n" +
+                                "4. 付款后弹确认窗，选好分类账户点「记账」：模块把预填编辑页拉到小星，**还要在小星里点保存才真正落账**；提醒通知只表示「已打开小星、待保存」。落账与否由小星下次打开时的回查核对，结果记在诊断日志的 [verify] 行；\n" +
+                                "5. 打开账单详情页也会弹记账窗（账单页识别），可补记以前漏掉的账，入账时间用账单上的交易时间；下拉控制中心点「账单识别」磁贴可立即扫当前页一次，手动触发不做防重复；\n" +
+                                "6. 防重复（只管自动识别）：通知里同一笔 2 分钟内只弹一次；同一笔账单记过后 24 小时内不再弹，弹窗取消后 1 小时内不再弹；退款和红包不自动记；\n" +
+                                "7. 小星线的新功能先在独立版验通、再合进魔方；装了独立版就停用魔方里的小星自动记账，避免双重 hook。",
+                            fontSize = 14.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                    }
                 }
             }
         }
+    }
     }
 }
 
@@ -350,9 +388,24 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
+        // 探针心跳原始事实（v1.0.10）：不看上面的状态文案，
+        // 这一行只报「最近一次收到小星进程探针心跳」的原始
+        // 记录——有就是探针在小星里跑过，无就是从未收到，
+        // 不许再出现「日志里什么都看不到」。
         Text(
-            text = "说明：同步读不到小星内部数据时，账户只能靠下面的种子与手动清单对齐；" +
-                "账户名必须与小星里一模一样，对不上小星落不了账（分组名如「储蓄卡」不是账户，要选组里的具体卡）。",
+            text = if (config.syncAttemptMillis > 0) {
+                "探针心跳：有 · 最近 " +
+                    SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
+                        .format(Date(config.syncAttemptMillis))
+            } else {
+                "探针心跳：无（从未收到）"
+            },
+            fontSize = 12.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
+        Text(
+            text = "说明：账户名必须与小星里一模一样，分组名（如「储蓄卡」）不是账户、要选组里的具体卡；对不上小星落不了账。",
             fontSize = 12.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -801,6 +854,10 @@ private fun MerchantMemorySection(config: Config, persist: (Config) -> Unit) {
 @Composable
 private fun SelfCheckSection(config: Config) {
     val context = LocalContext.current
+    // 自检结果走卡内行内文字（v1.0.10）：旧版用 LENGTH_LONG
+    // 的 Toast 报结果，真机上那条浮窗会长时间压住下一节
+    // 「诊断日志」标题——反馈留在卡里，不浮出页面。
+    var resultMsg by remember { mutableStateOf<String?>(null) }
     Column(modifier = Modifier.padding(16.dp)) {
         Text(
             text = "用清单里的第一个分类和第一个账户拉起一笔 0.01 元的测试账。先确认已在小星「设置 → 扩展功能」开启 URL Scheme；自检后去小星里找到这笔备注为【自检】的账（小星是预填页，要点保存才落账），确认无误后删掉它。",
@@ -813,7 +870,7 @@ private fun SelfCheckSection(config: Config) {
                 val pair = config.categories.firstOrNull()
                 val account = config.accounts.firstOrNull()
                 if (pair == null || account == null) {
-                    Toast.makeText(context, "先添加至少一个分类和一个账户再自检", Toast.LENGTH_LONG).show()
+                    resultMsg = "先添加至少一个分类和一个账户再自检。"
                     return@Button
                 }
                 val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -829,19 +886,23 @@ private fun SelfCheckSection(config: Config) {
                     .appendQueryParameter("time", timeText)
                     .appendQueryParameter("remark", "【自检】XiaoxingAuto 测试账，确认后请删除")
                     .build()
-                try {
+                resultMsg = try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    Toast.makeText(context, "已发出自检请求，去小星里确认这笔 0.01 元账是否存在", Toast.LENGTH_LONG).show()
+                    "已发出自检请求，去小星里确认这笔 0.01 元账是否存在。"
                 } catch (t: Throwable) {
-                    Toast.makeText(
-                        context,
-                        "拉起失败：未装小星记账，或小星的 URL Scheme 开关没开",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    "拉起失败：未装小星记账，或小星的 URL Scheme 开关没开。"
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         ) { Text(text = "发起 0.01 元自检") }
+        resultMsg?.let { msg ->
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = msg,
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
     }
 }
 

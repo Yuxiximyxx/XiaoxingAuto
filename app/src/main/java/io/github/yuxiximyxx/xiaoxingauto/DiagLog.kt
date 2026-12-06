@@ -24,11 +24,31 @@ object DiagLog {
         }
         val ctx = context ?: return
         Thread {
+            val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             try {
-                val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
                 ctx.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_LOG, line, null)
             } catch (t: Throwable) {
-                // Provider 没起来时丢弃这一行，不重试不打扰
+                // v1.0.10：投递失败不再全静默——异常原文写进
+                // LSPosed 日志（导出日志看不到时至少还有这一
+                // 份），并延迟重试一次（模块进程冷启时第一下
+                // 够不到是常见情形，重试能救回大半）。
+                try {
+                    XposedBridge.log("XiaoxingAuto: 诊断日志投递失败，1.5s 后重试一次：$t")
+                } catch (ignored: Throwable) {
+                }
+                try {
+                    Thread.sleep(1500)
+                } catch (ignored: InterruptedException) {
+                    return@Thread
+                }
+                try {
+                    ctx.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_LOG, line, null)
+                } catch (t2: Throwable) {
+                    try {
+                        XposedBridge.log("XiaoxingAuto: 诊断日志重试仍失败：$t2")
+                    } catch (ignored: Throwable) {
+                    }
+                }
             }
         }.apply { isDaemon = true; name = "xa-diag-log" }.start()
     }

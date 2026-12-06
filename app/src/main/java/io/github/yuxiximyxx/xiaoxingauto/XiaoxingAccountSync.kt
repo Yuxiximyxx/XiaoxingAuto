@@ -1,5 +1,6 @@
 package io.github.yuxiximyxx.xiaoxingauto
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -62,6 +63,9 @@ object XiaoxingAccountSync {
     private val scheduled = AtomicBoolean(false)
     private val done = AtomicBoolean(false)
 
+    /** Activity 存活探针只报一次到（v1.0.10）。 */
+    private val activityProbeFired = AtomicBoolean(false)
+
     @Volatile
     private var lpClassLoader: ClassLoader? = null
 
@@ -88,13 +92,48 @@ object XiaoxingAccountSync {
         } catch (t: Throwable) {
             log("账户同步 hook 装载失败: $t")
         }
+        // v1.0.10 冗余存活探针（真机实证：v1.0.9 整份导出日志
+        // 里没有任何 [sync] 痕迹——分发与 authority 经审计都
+        // 没错，薄弱点是存活证据只有 Application.attach 一条
+        // 入口：加固壳应用存在壳 Application 与真实 Application
+        // 替换时序，单入口一旦错过就全程无痕）。再 hook 全部
+        // Activity 的 onCreate 作第二入口：用户打开小星必然
+        // 经过页面首帧，首个页面起来即报到并排队同步，与
+        // attach 入口共用 scheduled 防重复，谁先到谁生效。
+        try {
+            XposedBridge.hookAllMethods(
+                Activity::class.java, "onCreate",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            if (!activityProbeFired.compareAndSet(false, true)) return
+                            val activity = param.thisObject as? Activity ?: return
+                            val app = activity.application as? Application ?: return
+                            DiagLog.log(
+                                app, "sync",
+                                "探针存活确认：小星进程首个页面 ${activity.javaClass.name} 已起来",
+                            )
+                            scheduleAttempts(app)
+                        } catch (t: Throwable) {
+                            // 存活探针出岔子绝不波及小星页面本身
+                        }
+                    }
+                },
+            )
+            log("Activity 存活探针已装载（只读）")
+        } catch (t: Throwable) {
+            log("Activity 存活探针装载失败: $t")
+        }
     }
 
-    /** attach 后在后台线程分三轮尝试：加固解密与 ObjectBox 初始化都需要时间，轮次拉开。 */
+    /** attach / 首个 Activity 后在后台线程分轮尝试：首轮立即跑先留痕，加固解密与 ObjectBox 初始化都需要时间，后几轮拉开补读。 */
     private fun scheduleAttempts(app: Application) {
         if (!scheduled.compareAndSet(false, true)) return
         Thread {
-            val delays = longArrayOf(3_000, 8_000, 20_000)
+            // v1.0.10：首轮立即跑（0s）——先把心跳与尝试痕迹
+            // 落出去再等解密/初始化，后几轮拉开补读；哪怕进程
+            // 被很快切走回收，第一轮的痕迹也已经在日志里。
+            val delays = longArrayOf(0, 3_000, 8_000, 20_000)
             for ((round, delay) in delays.withIndex()) {
                 if (done.get()) break
                 try {
@@ -165,7 +204,9 @@ object XiaoxingAccountSync {
             val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_ATTEMPT, null, null)
         } catch (t: Throwable) {
-            // 心跳发不出去不影响同步本身，[sync] 日志里有尝试记录
+            // 心跳发不出去不影响同步本身；但不许再全静默——
+            // 至少在 LSPosed 日志里留下异常原文，下次对账有据
+            log("探针心跳投递失败（Provider 暂时够不到）: $t")
         }
     }
 

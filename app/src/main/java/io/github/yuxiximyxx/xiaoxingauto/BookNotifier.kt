@@ -141,7 +141,15 @@ object BookNotifier {
                 showLive(context, nm, type, amountText, text, subText, pi, desc)
             } else {
                 nm.notify(NOTIFICATION_ID, buildPlain(context, type, amountText, text, subText, pi, TIMEOUT_MS))
-                LogStore.append(context, "[notify] 入账提醒已发出（普通形态，系统版本无实况通道）：$desc")
+                // v1.0.10：实际设置的字段值一并入日志——旧版
+                // 只打内部标签，真机对不上胶囊构图时无从核对
+                // 到底哪个字段设了什么。
+                LogStore.append(
+                    context,
+                    "[notify] 入账提醒已发出（普通形态，系统版本无实况通道）：$desc；" +
+                        "实际字段 title=「$type」 contentInfo=「¥$amountText」 " +
+                        "contentText=「$text」 subText=「$subText」",
+                )
             }
         } catch (t: Throwable) {
             // 入账请求已经发出，提醒失败不打扰用户；但要留痕，
@@ -211,9 +219,15 @@ object BookNotifier {
             false
         }
         nm.notify(NOTIFICATION_ID, n)
+        // v1.0.10：实际字段值全量入日志（小乐口径：左=类型、
+        // 右=金额——title 放类型、contentInfo 放金额、胶囊
+        // 短文案是「类型 ¥金额」；胶囊最终构图由 MagicOS
+        // 决定，真机对不上时靠这行日志核对字段没设错）。
         LogStore.append(
             context,
-            "[notify] 入账实况提醒已发出：$desc；canPostPromoted=$canPost " +
+            "[notify] 入账实况提醒已发出：$desc；实际字段 title=「$type」 " +
+                "contentInfo=「¥$amountText」 shortCriticalText=「$type ¥$amountText」 " +
+                "contentText=「$text」 subText=「$subText」；canPostPromoted=$canPost " +
                 "promotable=$promotable（是否升上灵动胶囊/实况窗由 MagicOS 决定）",
         )
         val token = System.nanoTime()

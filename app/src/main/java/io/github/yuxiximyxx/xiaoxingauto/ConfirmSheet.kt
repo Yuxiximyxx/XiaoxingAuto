@@ -121,6 +121,20 @@ fun ConfirmSheet(
     val activeList = config.categoriesFor(type)
     val parents = remember(activeList) { activeList.map { it.parent }.distinct() }
 
+    // 账户名校验状态（v1.0.10）：只有小星同步回来的分组
+    // （synced）里的名字才与小星内部对得上；种子/手动名未
+    // 经校验——真机实证 account=储蓄卡（分组名）投过去，
+    // 小星预选不上、弹「请选择账户」让用户重选。本窗涉及
+    // 的账户里有未校验的就在记账按钮上方明示，不许默默
+    // 投递一个注定对不上的名字。
+    val syncedAccountNames = remember(config) {
+        config.accountGroups.filter { it.synced }.flatMap { it.accounts }.toSet()
+    }
+    val usedAccountsUnverified = when (type) {
+        "转账" -> account !in syncedAccountNames || account2 !in syncedAccountNames
+        else -> account !in syncedAccountNames
+    }
+
     fun pickCategory(pair: CategoryPair) {
         if (type == "收入") incomePair = pair else expensePair = pair
     }
@@ -344,6 +358,15 @@ fun ConfirmSheet(
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                if (usedAccountsUnverified) {
+                    Text(
+                        text = "所选账户未经小星同步校验：名字须与小星内一模一样，" +
+                            "对不上小星会让你重新选账户（分组名不是账户，要选组里的具体卡）。",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Row {
