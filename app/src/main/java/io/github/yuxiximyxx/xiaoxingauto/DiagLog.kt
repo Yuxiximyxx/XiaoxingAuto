@@ -7,7 +7,7 @@ import de.robv.android.xposed.XposedBridge
 /**
  * hook 侧（微信/支付宝进程）的诊断日志：双写——
  * 1. XposedBridge.log，进 LSPosed 日志；
- * 2. 后台线程经 [ConfigProvider] 的 call("log") 送回模块进程
+ * 2. 后台线程经 [XiaoxingConfigProvider] 的 call("log") 送回模块进程
  *    落盘（[LogStore]），设置页可一键复制最近日志回传。
  *
  * 跨进程调用一律在守护线程里异步做、失败静默：日志通道坏掉

@@ -20,11 +20,25 @@ object ConfirmFlow {
 
     fun formatAmount(v: Double): String = String.format(Locale.US, "%.2f", v)
 
+    /**
+     * 组 Scheme URI。四种类型的参数形态（小星官方文档口径）：
+     * - 支出/收入：parent 大类 + child 小类（[category]）；
+     * - 转账：只有 child 小类（如「账户互转」「信用还款」），
+     *   [account] 是转出账户、[account2] 是转入账户；
+     * - 借贷：只有 child 方向小类（借入/借出/还款/收款），
+     *   账户语义随方向——借入/收款是 account=借贷对象、
+     *   account2=我的账户；借出/还款反之。方向到账户的映射
+     *   由确认窗在提交时算好，这里只负责拼参数。
+     * shop（商户名）只对支出/收入传：转账/借贷里对方已经
+     * 落在账户参数里，再传 shop 会在小星那边记错位置。
+     */
     fun buildSchemeUri(
         type: String,
         amount: Double,
         category: CategoryPair?,
+        child: String?,
         account: String,
+        account2: String?,
         remark: String,
         merchant: String,
         billTime: Long,
@@ -43,9 +57,14 @@ object ConfirmFlow {
         if (category != null) {
             builder.appendQueryParameter("parent", category.parent)
             builder.appendQueryParameter("child", category.child)
+        } else if (!child.isNullOrBlank()) {
+            builder.appendQueryParameter("child", child)
+        }
+        if (!account2.isNullOrBlank()) {
+            builder.appendQueryParameter("account2", account2)
         }
         if (remark.isNotBlank()) builder.appendQueryParameter("remark", remark)
-        if (merchant.isNotBlank() && merchant != "未知商户") {
+        if (category != null && merchant.isNotBlank() && merchant != "未知商户") {
             builder.appendQueryParameter("shop", merchant)
         }
         return builder.build()

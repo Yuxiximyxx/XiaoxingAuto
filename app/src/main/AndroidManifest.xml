@@ -5,6 +5,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 支付 App 在后台时用全屏 Intent 通知兜底拉起确认窗 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 入账提醒实况通知（v1.0.9 随魔方 v1.11.36 回港）：Android 16 起
+         Live Updates（promoted ongoing）的声明型权限，非运行时权限 -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+
+    <!-- 控制中心磁贴主动触发的签名守门（v1.0.9）：磁贴向微信/支付宝
+         发的显式广播只许同签名的本模块发出、hook 侧接收器带此权限，
+         别的 App 伪造不了 -->
+    <permission
+        android:name="io.github.yuxiximyxx.xiaoxingauto.permission.CONFIG"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.yuxiximyxx.xiaoxingauto.permission.CONFIG" />
 
     <application
         android:label="@string/app_name"
@@ -64,10 +75,25 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Xposed Module 声明（传统 API）。作用域只有微信与
-             支付宝两个支付 App（外加本应用，LSPosed 惯例）；
-             小星记账不在作用域内——入账只走它的官方
-             xxjz://api/create 接口，不 hook 它（它有加固）。 -->
+        <!-- 控制中心「账单识别」磁贴（v1.0.9 随魔方 v1.11.36 回港）：
+             用户在微信/支付宝账单页点它主动触发识别当前页；手动
+             触发不做去重，链路细节见 BillScanTileService -->
+        <service
+            android:name=".BillScanTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_bill_scan"
+            android:label="账单识别"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Xposed Module 声明（传统 API）。作用域：微信与
+             支付宝两个支付 App（抓账）、小星记账（v1.0.9 起，
+             只读同步它的账户清单与落账回查，只读不写；入账
+             仍只走它的官方 xxjz://api/create 接口）、外加
+             本应用（LSPosed 惯例）。 -->
         <meta-data
             android:name="xposedmodule"
             android:value="true" />

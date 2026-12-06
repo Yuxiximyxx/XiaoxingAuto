@@ -2,11 +2,12 @@
     <string name="app_name">小星自动记账</string>
     <string name="app_subtitle">微信/支付宝付款识别 → 确认窗 → 小星记账官方 Scheme 入账</string>
 
-    <!-- 作用域：微信 + 支付宝（抓账侧）；本应用为 LSPosed 惯例。
-         小星记账不在作用域内。 -->
+    <!-- 作用域：微信 + 支付宝（抓账侧）；小星记账（v1.0.9 起，
+         只读同步账户清单与落账回查）；本应用为 LSPosed 惯例。 -->
     <string-array name="xposedscope">
         <item>com.tencent.mm</item>
         <item>com.eg.android.AlipayGphone</item>
+        <item>com.cxincx.xxjz</item>
         <item>io.github.yuxiximyxx.xiaoxingauto</item>
     </string-array>
 </resources>

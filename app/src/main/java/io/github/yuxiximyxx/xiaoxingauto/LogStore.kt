@@ -8,7 +8,7 @@ import java.util.Locale
 
 /**
  * 诊断日志的落盘存储（本应用进程内）：hook 侧（微信/支付宝
- * 进程）经 [ConfigProvider] 的 call("log") 把日志行送进来，
+ * 进程）经 [XiaoxingConfigProvider] 的 call("log") 把日志行送进来，
  * 由 Provider 调 [append] 写进本应用私有目录的 diag.log；
  * 设置页「复制最近日志」读同一份文件。
  *
@@ -17,7 +17,7 @@ import java.util.Locale
  */
 object LogStore {
 
-    private const val FILE_NAME = "diag.log"
+    private const val FILE_NAME = "xiaoxingauto_diag.log"
     private const val MAX_BYTES = 256 * 1024
     private const val KEEP_BYTES = 128 * 1024
     private const val MAX_READ_LINES = 300

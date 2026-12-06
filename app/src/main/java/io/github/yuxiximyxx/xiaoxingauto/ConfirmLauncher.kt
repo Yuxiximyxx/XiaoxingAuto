@@ -23,6 +23,11 @@ import java.util.concurrent.ConcurrentHashMap
  *   24 小时抑制与取消后的 1 小时抑制由落盘去重权威负责
  *   （模块进程的 DedupStore，两个出窗形态各自接回它）。
  *
+ * 例外（v1.11.38）：磁贴手动触发经 [launch] 的
+ * `bypassDedup` 绕过上面两层去重——点磁贴是明确记账
+ * 意图，同一笔点一次弹一次；自动识别（通知/账单页两
+ * 通道的自动轮）去重口径不变。
+ *
  * 出窗形态（v1.0.8）：
  * 1. 宿主有前台 Activity（账单页通道调用方直接给，通知通道
  *    从 [HostForeground] 取）→ [ConfirmDialog] 在宿主进程内
@@ -49,6 +54,10 @@ object ConfirmLauncher {
     /**
      * @param activity 宿主当前前台 Activity（账单页通道传命中
      * 页本身；通知通道传 null，内部从 [HostForeground] 取）。
+     * @param bypassDedup 磁贴手动触发专用（v1.11.38）：跳过
+     * 进程内去重的抑制判定（键的时间戳仍照常记，自动轮的
+     * 后续抑制不受影响），并让出窗形态连落盘权威预检一并
+     * 绕过——手动点一次弹一次。
      * @return true 表示已处理（出窗/直弹请求已交出/兜底通知
      * 已发）；false 表示被进程内去重抑制。
      */
@@ -61,6 +70,8 @@ object ConfirmLauncher {
         timeMillis: Long,
         channel: String,
         activity: Activity? = null,
+        loanChild: String? = null,
+        bypassDedup: Boolean = false,
     ): Boolean {
         val now = System.currentTimeMillis()
         val window = if (channel == ConfirmActivity.CHANNEL_PAGE) PAGE_DEDUP_MS else NOTIFY_DEDUP_MS
@@ -70,7 +81,7 @@ object ConfirmLauncher {
             "$type|$amount|$merchant"
         }
         val expiry = recent[key]
-        if (expiry != null && now < expiry) return false
+        if (!bypassDedup && expiry != null && now < expiry) return false
         recent[key] = now + window
         if (recent.size > 128) {
             recent.entries.removeAll { now >= it.value }
@@ -80,13 +91,21 @@ object ConfirmLauncher {
         if (hostActivity != null && isHostForeground(ctx)) {
             ConfirmDialog.requestShow(
                 hostActivity, source, type, amount, merchant, timeMillis, channel,
+                loanChild = loanChild,
+                bypassDedup = bypassDedup,
             ) {
-                legacyLaunch(ctx, source, type, amount, merchant, timeMillis, channel, key)
+                legacyLaunch(
+                    ctx, source, type, amount, merchant, timeMillis, channel, key, loanChild,
+                    bypassDedup,
+                )
             }
             DiagLog.log(ctx, "launch", "已走 Dialog 直弹：$key（$channel）")
             return true
         }
-        legacyLaunch(ctx, source, type, amount, merchant, timeMillis, channel, key)
+        legacyLaunch(
+            ctx, source, type, amount, merchant, timeMillis, channel, key, loanChild,
+            bypassDedup,
+        )
         return true
     }
 
@@ -100,6 +119,8 @@ object ConfirmLauncher {
         timeMillis: Long,
         channel: String,
         key: String,
+        loanChild: String? = null,
+        bypassDedup: Boolean = false,
     ) {
         val intent = Intent().apply {
             component = ComponentName(MODULE_PKG, "$MODULE_PKG.ConfirmActivity")
@@ -109,6 +130,9 @@ object ConfirmLauncher {
             putExtra(ConfirmActivity.EXTRA_MERCHANT, merchant)
             putExtra(ConfirmActivity.EXTRA_TIME, timeMillis)
             putExtra(ConfirmActivity.EXTRA_CHANNEL, channel)
+            if (loanChild != null) putExtra(ConfirmActivity.EXTRA_LOAN_CHILD, loanChild)
+            // 手动触发：让 ConfirmActivity 连落盘权威预检一并绕过（v1.11.38）
+            if (bypassDedup) putExtra(ConfirmActivity.EXTRA_BYPASS_DEDUP, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         if (isHostForeground(ctx)) {

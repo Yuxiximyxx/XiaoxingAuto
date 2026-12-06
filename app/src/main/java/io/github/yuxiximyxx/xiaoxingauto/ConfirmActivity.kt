@@ -2,7 +2,9 @@ package io.github.yuxiximyxx.xiaoxingauto
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -53,6 +55,7 @@ class ConfirmActivity : ComponentActivity() {
         val type0 = intent.getStringExtra(EXTRA_TYPE) ?: "支出"
         val amount0 = intent.getDoubleExtra(EXTRA_AMOUNT, 0.0)
         val merchant = intent.getStringExtra(EXTRA_MERCHANT) ?: ""
+        val loanChild0 = intent.getStringExtra(EXTRA_LOAN_CHILD)
         val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: CHANNEL_NOTIFY
         val timeExtra = intent.getLongExtra(EXTRA_TIME, 0L)
         val billTime = if (timeExtra > 0L) timeExtra else System.currentTimeMillis()
@@ -61,11 +64,18 @@ class ConfirmActivity : ComponentActivity() {
             return
         }
 
-        // 落盘去重（hook 进程内去重之外的权威一层）
-        val suppress = DedupStore.suppressReason(
-            this, type0, amount0, merchant, billTime,
-            pageChannel = channel == CHANNEL_PAGE,
-        )
+        // 落盘去重（hook 进程内去重之外的权威一层）；磁贴
+        // 手动触发带 EXTRA_BYPASS_DEDUP 时整层绕过（v1.11.38
+        // 手动不做去重），shown/booked/cancelled 标记照常记。
+        val bypassDedup = intent.getBooleanExtra(EXTRA_BYPASS_DEDUP, false)
+        val suppress = if (bypassDedup) {
+            null
+        } else {
+            DedupStore.suppressReason(
+                this, type0, amount0, merchant, billTime,
+                pageChannel = channel == CHANNEL_PAGE,
+            )
+        }
         if (suppress != null) {
             LogStore.append(
                 this,
@@ -80,6 +90,26 @@ class ConfirmActivity : ComponentActivity() {
         dedupMerchant = merchant
         dedupBillTime = billTime
         countedAsShown = true
+
+        // 磨砂质感（v1.11.39，与 ConfirmDialog 同口径，规范
+        // §9.5/§9.6）：系统跨窗口模糊开着才给窗口加
+        // blurBehind，卡片同步切半透明磨砂填充 + 高光描边；
+        // 系统不给模糊时全量回退实色卡。
+        val frosted = runCatching {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
+        }.getOrDefault(false)
+        if (frosted) {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (Build.VERSION.SDK_INT >= 32) {
+                    window.attributes = window.attributes.apply {
+                        blurBehindRadius =
+                            (28 * resources.displayMetrics.density).toInt()
+                    }
+                }
+            }
+        }
 
         val config = ConfigStore.read(this)
         setContent {
@@ -103,6 +133,8 @@ class ConfirmActivity : ComponentActivity() {
                     type0 = type0,
                     amount0 = amount0,
                     merchant = merchant,
+                    loanChild0 = loanChild0,
+                    frosted = frosted,
                     timeLabel = if (channel == CHANNEL_PAGE) {
                         "时间：${
                             SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -112,8 +144,11 @@ class ConfirmActivity : ComponentActivity() {
                         "时间：现在（点记账的时刻）"
                     },
                     onCancel = { finish() },
-                    onSubmit = { type, amount, category, account, remark ->
-                        submit(config, type, amount, category, account, remark, merchant, billTime)
+                    onSubmit = { type, amount, category, child, account, account2, remark ->
+                        submit(
+                            config, type, amount, category, child,
+                            account, account2, remark, merchant, billTime,
+                        )
                     },
                 )
             }
@@ -138,18 +173,24 @@ class ConfirmActivity : ComponentActivity() {
         type: String,
         amount: Double,
         category: CategoryPair?,
+        child: String?,
         account: String,
+        account2: String?,
         remark: String,
         merchant: String,
         billTime: Long,
     ) {
         val amountText = ConfirmFlow.formatAmount(amount)
         val uri = ConfirmFlow.buildSchemeUri(
-            type, amount, category, account, remark, merchant, billTime,
+            type, amount, category, child, account, account2, remark, merchant, billTime,
         )
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
-        } catch (t: Throwable) {
+        // v1.0.9 分级投递（与 ConfirmDialog 同口径）：全程日志，
+        // 没发出去不许走「已记账」口径；发出去只算已打开小星、
+        // 待用户在小星里点保存，落账与否由回查核对。
+        val delivery = SchemeDelivery.deliver(
+            this, uri, this, "$type ¥$amountText $merchant",
+        ) { line -> LogStore.append(this, line) }
+        if (delivery == SchemeDelivery.Result.FAILED) {
             Toast.makeText(this, ConfirmFlow.SCHEME_FAIL_HINT, Toast.LENGTH_LONG).show()
             return
         }
@@ -157,7 +198,10 @@ class ConfirmActivity : ComponentActivity() {
         // 去重条目按原始识别值记 booked（用户改了金额也按识别
         // 值防重复弹——同一笔的身份是识别出的那笔）
         DedupStore.markBooked(this, dedupType, dedupAmount, dedupMerchant, dedupBillTime)
-        LogStore.append(this, "[confirm] 已记账：$type ¥$amountText $merchant（$account）")
+        val accountDesc = if (account2.isNullOrBlank()) account else "$account→$account2"
+        LogStore.append(this, "[confirm] 已投递小星（待保存）：$type ¥$amountText $merchant（$accountDesc）")
+        // 待回查登记：小星探针下次运行去小星账本里核对是否真落库
+        VerifyStore.put(this, amount, type, System.currentTimeMillis())
         // 记住这个商户这次选的分类，下次自动预选。记忆的下标
         // 记在支出清单里，所以只记支出（v1.0.8 起收支两棵树
         // 分开，收入的下标存进来会串位）。
@@ -181,10 +225,14 @@ class ConfirmActivity : ComponentActivity() {
         const val EXTRA_TYPE = "xa_type"
         const val EXTRA_AMOUNT = "xa_amount"
         const val EXTRA_MERCHANT = "xa_merchant"
+        /** 借贷方向建议（解析器对还款类账单给的方向小类，如「还款」）。 */
+        const val EXTRA_LOAN_CHILD = "xa_loan_child"
         /** 账单时间（毫秒）：通知通道是触发时刻，账单页通道是交易时间。 */
         const val EXTRA_TIME = "xa_time"
         /** 触发通道：[CHANNEL_NOTIFY] / [CHANNEL_PAGE]。 */
         const val EXTRA_CHANNEL = "xa_channel"
+        /** 磁贴手动触发标记（v1.11.38）：为 true 时跳过落盘去重预检，手动不做去重。 */
+        const val EXTRA_BYPASS_DEDUP = "xa_bypass_dedup"
 
         const val CHANNEL_NOTIFY = "notify"
         const val CHANNEL_PAGE = "page"

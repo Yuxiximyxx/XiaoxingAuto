@@ -22,7 +22,13 @@ import android.os.Bundle
  *   在配置镜像里，宿主进程拿自己的 context 写会写进宿主
  *   的偏好文件，必须回这里）；
  * - call("booked")（v1.0.8）：入账通知回这里发——通知的
- *   权限与开关都是模块自己的，在宿主进程发会挂在宿主名下。
+ *   权限与开关都是模块自己的，在宿主进程发会挂在宿主名下；
+ * - call("manual_ack")（v1.11.36）：控制中心磁贴主动触发时，
+ *   正处在前台的那个宿主的 hook 侧回来应答一声（arg=来源），
+ *   落到 [ManualScanBridge]，磁贴据此决定不补兜底提示；
+ * - call("sync_accounts") / call("sync_fail")（v1.11.39）：
+ *   小星进程内的只读 hook 把读到的真实账户清单送回合并，
+ *   或把失败环节报回来记状态（只记状态、不动旧清单）。
  * 只收结构化字段，不提供任意读写。
  */
 class ConfigProvider : ContentProvider() {
@@ -32,11 +38,13 @@ class ConfigProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = context ?: return null
         return when (method) {
-            ConfigStore.PROVIDER_METHOD_GET -> Bundle().apply {
-                putString(
-                    ConfigStore.PROVIDER_EXTRA_CONFIG,
-                    ConfigStore.toJson(ConfigStore.read(ctx)),
-                )
+            ConfigStore.PROVIDER_METHOD_GET -> {
+                Bundle().apply {
+                    putString(
+                        ConfigStore.PROVIDER_EXTRA_CONFIG,
+                        ConfigStore.toJson(ConfigStore.read(ctx)),
+                    )
+                }
             }
             ConfigStore.PROVIDER_METHOD_LOG -> {
                 if (!arg.isNullOrBlank()) LogStore.append(ctx, arg)
@@ -82,6 +90,82 @@ class ConfigProvider : ContentProvider() {
                         c.copy(merchantMemory = c.merchantMemory + (merchant to idx)),
                     )
                 }
+                null
+            }
+            ConfigStore.PROVIDER_METHOD_MANUAL_ACK -> {
+                // arg 是来源（wechat/alipay）；应答只记内存桥，
+                // 磁贴在同进程里查，不落盘。
+                ManualScanBridge.noteForegroundAck(arg ?: "")
+                null
+            }
+            ConfigStore.PROVIDER_METHOD_SYNC_ACCOUNTS -> {
+                // 小星进程只读 hook 读回的真实账户清单：整组
+                // 替换上次的同步分组，手动条目让位同名账户，
+                // 合并细则见 ConfigStore.applySyncedAccounts。
+                val groups = ConfigStore.syncedGroupsFromJson(
+                    extras?.getString(ConfigStore.KEY_SYNC_JSON),
+                )
+                if (groups.isEmpty()) {
+                    LogStore.append(ctx, "[sync] 收到空的同步清单，已忽略")
+                    return null
+                }
+                val merged = ConfigStore.applySyncedAccounts(ctx, groups)
+                LogStore.append(
+                    ctx,
+                    "[sync] 小星账户同步完成：${merged.syncCount} 个账户，" +
+                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）",
+                )
+                Bundle().apply { putInt("count", merged.syncCount) }
+            }
+            ConfigStore.PROVIDER_METHOD_SYNC_FAIL -> {
+                // arg 是失败环节（class/box/query/fields/send）；
+                // 只记状态，旧清单一概不动。
+                val stage = arg?.takeIf { it.isNotBlank() } ?: return null
+                ConfigStore.applySyncFailure(ctx, stage)
+                LogStore.append(ctx, "[sync] 小星账户同步未成功，卡在 $stage 环节（详见诊断日志的字段转储）")
+                null
+            }
+            ConfigStore.PROVIDER_METHOD_SYNC_ATTEMPT -> {
+                // v1.0.9：探针每轮尝试开始的心跳——设置页与
+                // 导出日志据此确认探针在小星进程里跑没跑起来。
+                ConfigStore.applySyncAttempt(ctx)
+                LogStore.append(ctx, "[sync] 收到小星进程探针心跳（同步尝试开始）")
+                null
+            }
+            ConfigStore.PROVIDER_METHOD_VERIFY_PENDING -> {
+                // v1.0.9：确认窗投递成功后记一笔待回查，等小星
+                // 进程探针下次运行时去小星账本里只读核对。
+                val b = extras
+                if (b != null) {
+                    VerifyStore.put(
+                        ctx,
+                        b.getDouble(ConfigStore.KEY_AMOUNT),
+                        b.getString(ConfigStore.KEY_TYPE) ?: "支出",
+                        b.getLong(ConfigStore.KEY_VERIFY_TIME),
+                    )
+                }
+                null
+            }
+            ConfigStore.PROVIDER_METHOD_VERIFY_GET -> {
+                val pending = VerifyStore.get(ctx) ?: return null
+                Bundle().apply {
+                    putDouble(ConfigStore.KEY_AMOUNT, pending.amount)
+                    putString(ConfigStore.KEY_TYPE, pending.type)
+                    putLong(ConfigStore.KEY_VERIFY_TIME, pending.timeMillis)
+                }
+            }
+            ConfigStore.PROVIDER_METHOD_VERIFY_RESULT -> {
+                // arg=found/notfound；对得上待回查的金额才销账，
+                // 结果无论如何落 [verify] 日志留痕。
+                val pending = VerifyStore.get(ctx)
+                val amount = extras?.getDouble(ConfigStore.KEY_AMOUNT) ?: Double.NaN
+                val matched = pending != null && kotlin.math.abs(pending.amount - amount) < 0.005
+                LogStore.append(
+                    ctx,
+                    "[verify] 落账回查结果：$arg（金额 ¥$amount" +
+                        (if (matched) "，与待回查一致，已销账" else "，无对应待回查") + "）",
+                )
+                if (matched) VerifyStore.clear(ctx)
                 null
             }
             ConfigStore.PROVIDER_METHOD_BOOKED -> {

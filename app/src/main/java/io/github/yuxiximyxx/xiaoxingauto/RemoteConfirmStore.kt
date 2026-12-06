@@ -12,7 +12,7 @@ import android.os.Looper
  * 商户记忆（[ConfigStore] 镜像）、入账通知（[BookNotifier]）
  * 都是模块进程内的东西——DedupStore 拿宿主 context 直调会
  * 读写到宿主自己的 SharedPreferences，通知拿宿主 context 发
- * 会挂在宿主名下。所以这三件事一律经 [ConfigProvider] 的
+ * 会挂在宿主名下。所以这三件事一律经 [XiaoxingConfigProvider] 的
  * call 回模块进程执行，本类是客户端。
  *
  * 全部调用都在守护线程里异步做（与 [DiagLog] 同范式）：去重
@@ -117,6 +117,29 @@ object RemoteConfirmStore {
                 // 静默
             }
         }.apply { isDaemon = true; name = "xa-merchant-save" }.start()
+    }
+
+    /**
+     * 待回查登记（v1.0.9）：投递成功后把这笔（金额/类型/时刻）
+     * 回模块进程记下，小星进程探针下次运行会去小星账本里
+     * 只读核对是否真落库，结果落 [verify] 日志。发后不管。
+     */
+    fun markVerifyPending(context: Context, amount: Double, type: String, timeMillis: Long) {
+        val appCtx = context.applicationContext ?: context
+        Thread {
+            try {
+                val extras = Bundle().apply {
+                    putDouble(ConfigStore.KEY_AMOUNT, amount)
+                    putString(ConfigStore.KEY_TYPE, type)
+                    putLong(ConfigStore.KEY_VERIFY_TIME, timeMillis)
+                }
+                appCtx.contentResolver.call(
+                    providerUri(), ConfigStore.PROVIDER_METHOD_VERIFY_PENDING, null, extras,
+                )
+            } catch (t: Throwable) {
+                // 静默：回查只是抽查通道，坏掉不影响记账本身
+            }
+        }.apply { isDaemon = true; name = "xa-verify-pending" }.start()
     }
 
     /** 入账通知回模块进程发（权限与开关都是模块自己的），发后不管。 */

@@ -25,7 +25,7 @@ import kotlin.math.abs
  */
 object DedupStore {
 
-    private const val PREFS_NAME = "xa_dedup_store"
+    private const val PREFS_NAME = "xiaoxingauto_dedup_store"
     private const val KEY_ENTRIES = "entries"
 
     private const val STATE_SHOWN = "shown"

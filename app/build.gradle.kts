@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.yuxiximyxx.xiaoxingauto"
         minSdk = 34   // Android 14（MagicOS 8 起，与 HonorShadeClock 一致）
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
     }
 
     signingConfigs {

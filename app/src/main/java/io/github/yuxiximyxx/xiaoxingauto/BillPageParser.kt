@@ -12,6 +12,12 @@ data class ParsedBill(
     val amount: Double,
     val merchant: String,
     val timeMillis: Long?,
+    /**
+     * 借贷方向建议（v1.11.35）：页面出现「还款成功」时 type
+     * 给「借贷」、这里给方向小类（如「还款」），确认窗按它
+     * 预选——只是默认落点建议，用户在窗里随时能改类型。
+     */
+    val loanChild: String? = null,
 )
 
 /**
@@ -28,6 +34,18 @@ data class ParsedBill(
  *   页里日期与汇率被抠出 11 个假候选、把真账单误杀成列表页。
  *   主金额优先取带符号候选（账单主金额必带 +/-），其次强
  *   候选，同池内取字号最大者；
+ * - 金额（v1.11.35，支付宝花呗还款页真机实证：弹窗把金额
+ *   识成 2027.00、真实金额是独立成行的 31.56）：主金额挑选
+ *   改为分级——独立成行（整行只有金额本身）的候选最优先；
+ *   年份样候选（四位整数落在 1990–2099 且无小数、或带千分
+ *   位逗号，多半是日期/账期碎片或次级总额）降级；然后才轮
+ *   到带符号 > 强候选 > 普通候选与总额标签（应还/账单金额
+ *   等）降级。日期时间覆盖再加固：融合形态（日期与时刻无
+ *   空格）、只有时刻、年月片段（2026-12 / 2026.12）一律圈
+ *   进排除范围；连字符号守卫——「-」前面紧贴数字/字母/-/.
+ *   时不是负号（那是日期或编号里的连字符），数字碎片不作
+ *   候选。页面出现「还款成功」时按借贷-还款给默认落点
+ *   建议（type=借贷、loanChild=还款），不写死、可改；
  * - 商户：主金额同一控件里金额前方的标题 → 金额上方相邻
  *   控件 → 标签找值 → 「商户全称」（整行标签与句中标签都
  *   认，值取到下一个栏目名之前）→ 金额下方相邻控件 →
@@ -99,7 +117,9 @@ object BillPageParser {
     private val AMOUNT_TOKEN = Regex("""([+-])?\s*[¥￥]?\s*(\d[\d,]*\.\d{2}|\d[\d,]*)\s*元?""")
     private val CURRENCY_WORDS = listOf("美元", "人民币", "欧元", "英镑", "日元", "港币", "韩元")
     private val DATETIME_PATTERNS = listOf(
-        Regex("""(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"""),
+        // 日期与时刻之间的空白可有可无：H5 的 textContent 把
+        // 两个文本节点直接拼起来时就没有空格（融合形态）
+        Regex("""(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s*(\d{1,2}):(\d{2})(?::(\d{2}))?"""),
         Regex("""(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})(?::(\d{2}))?"""),
     )
     private val DATETIME_NO_YEAR = Regex("""(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})""")
@@ -107,6 +127,21 @@ object BillPageParser {
     private val DATE_ONLY_PATTERNS = listOf(
         Regex("""\d{4}年\d{1,2}月\d{1,2}日"""),
         Regex("""\d{4}[-/]\d{1,2}[-/]\d{1,2}"""),
+    )
+    /** 只有时刻的表达式（01:27:58）：只用来圈定金额排除范围。 */
+    private val TIME_ONLY_PATTERN = Regex("""\d{1,2}:\d{2}(?::\d{2})?""")
+    /**
+     * 年月片段（2026-12 / 2026.12）：只用来圈定金额排除范围。
+     * 「2026-12」的连字符曾被金额正则当成负号、把 12.00 认成
+     * 主金额；点分形态前面带 ¥ 时是真金额，不排除。
+     */
+    private val YEAR_MONTH_PATTERNS = listOf(
+        Regex("""\d{4}[-/]\d{1,2}"""),
+        Regex("""(?<![¥￥])\d{4}\.\d{1,2}(?!\d)"""),
+    )
+    /** 总额类标签：候选所在行带这些词时多半是应还总额/额度类次级金额，主金额挑选时降级。 */
+    private val TOTAL_LABELS = listOf(
+        "应还", "待还", "账单金额", "总金额", "应付总额", "可用额度", "剩余额度", "总额度",
     )
     /** 汇率等式，如「1美元=6.706876人民币」：整段圈为金额排除范围。 */
     private val RATE_EQ_PATTERN = Regex(
@@ -120,9 +155,22 @@ object BillPageParser {
         val sizePx: Float,
         val itemIndex: Int,
         val matchStart: Int,
+        /** 独立成行：所在文本行trim 后只剩金额本身——详情页主金额的典型形态。 */
+        val standalone: Boolean,
+        /** 年份样：四位整数落在 1990–2099 且无小数、或带千分位逗号——多半是日期/账期碎片。 */
+        val yearLike: Boolean,
+        /** 所在行带总额类标签（应还/账单金额等）——多半是次级金额。 */
+        val labeledTotal: Boolean,
     ) {
         /** 强候选：带符号或货币标记——列表页门控只数它。 */
         val strong: Boolean get() = sign != null || currency
+
+        /** 挑选分级：带符号 0、强候选 1、普通候选 2，数字小者优先。 */
+        val classRank: Int get() = when {
+            sign != null -> 0
+            strong -> 1
+            else -> 2
+        }
     }
 
     /** 数字落在这些范围内不算金额：日期时间表达式、汇率表达式、「汇率」之后的说明段。 */
@@ -131,6 +179,8 @@ object BillPageParser {
         for (p in DATETIME_PATTERNS) for (m in p.findAll(t)) ranges.add(m.range)
         for (m in DATETIME_NO_YEAR.findAll(t)) ranges.add(m.range)
         for (p in DATE_ONLY_PATTERNS) for (m in p.findAll(t)) ranges.add(m.range)
+        for (m in TIME_ONLY_PATTERN.findAll(t)) ranges.add(m.range)
+        for (p in YEAR_MONTH_PATTERNS) for (m in p.findAll(t)) ranges.add(m.range)
         for (m in RATE_EQ_PATTERN.findAll(t)) ranges.add(m.range)
         var idx = t.indexOf("汇率")
         while (idx >= 0) {
@@ -157,7 +207,34 @@ object BillPageParser {
                 val numStr = m.groupValues[2]
                 val v = numStr.replace(",", "").toDoubleOrNull() ?: continue
                 if (v <= 0.0 || v > 1_000_000.0) continue
-                val sign = m.groupValues[1].ifBlank { null }
+                var sign = m.groupValues[1].ifBlank { null }
+                // 连字符号守卫（v1.11.35）：「-」前面紧贴数字/
+                // 字母/-/./ 时，它是日期（2026-12）、编号或
+                // 脚本表达式里的连字符，不是负号——符号作废，
+                // 剩下的裸数字再按卫生规则决定去留
+                if (sign != null && m.range.first > 0) {
+                    val before = t[m.range.first - 1]
+                    if (before.isDigit() || before.isLetter() ||
+                        before == '-' || before == '/' || before == '.'
+                    ) {
+                        sign = null
+                    }
+                }
+                // 数字碎片守卫：数字部分前面紧贴数字或小数点，
+                // 说明匹配起点落在一个更长的数字串中间，跳过；
+                // 匹配后面紧跟「-数字」说明是日期/区间的头一段，
+                // 同样跳过
+                val digitOffset = m.value.indexOfFirst { it.isDigit() }
+                if (digitOffset >= 0) {
+                    val numStart = m.range.first + digitOffset
+                    if (numStart > 0 && (t[numStart - 1].isDigit() || t[numStart - 1] == '.')) {
+                        continue
+                    }
+                }
+                val afterIdx = m.range.last + 1
+                if (afterIdx + 1 < t.length && t[afterIdx] == '-' && t[afterIdx + 1].isDigit()) {
+                    continue
+                }
                 val decimal2 = numStr.contains('.')
                 val tail = if (m.range.last + 1 < t.length) {
                     t.substring(m.range.last + 1, minOf(t.length, m.range.last + 3))
@@ -169,6 +246,10 @@ object BillPageParser {
                 // 卫生规则：带两位小数、带货币标记、带符号，
                 // 三者居一才算候选，裸整数不算
                 if (!decimal2 && !currency && sign == null) continue
+                val intPart = numStr.substringBefore('.').replace(",", "")
+                val yearLike = intPart.length == 4 &&
+                    (intPart.toIntOrNull() ?: 0) in 1990..2099 &&
+                    (!decimal2 || numStr.contains(','))
                 candidates.add(
                     AmountCandidate(
                         value = v,
@@ -177,6 +258,9 @@ object BillPageParser {
                         sizePx = item.sizePx,
                         itemIndex = idx,
                         matchStart = m.range.first,
+                        standalone = t.trim() == m.value.trim(),
+                        yearLike = yearLike,
+                        labeledTotal = TOTAL_LABELS.any { t.contains(it) },
                     ),
                 )
             }
@@ -224,17 +308,18 @@ object BillPageParser {
         }
         if (candidates.isEmpty()) return Outcome(null, "没找到金额", "被门控[无金额]拦下；$detail")
 
-        // 主金额：带符号候选优先（账单主金额必带 +/-），其次
-        // 强候选，再次全部候选；同池内取字号最大、位置最靠前者
-        val signedPool = candidates.filter { it.sign != null }
-        val strongPool = candidates.filter { it.strong }
-        val pool = when {
-            signedPool.isNotEmpty() -> signedPool
-            strongPool.isNotEmpty() -> strongPool
-            else -> candidates
-        }
-        val main = pool.minWithOrNull(
-            compareByDescending<AmountCandidate> { it.sizePx }
+        // 主金额分级挑选（v1.11.35 改，原 v1.0.7 的池逻辑在
+        // 支付宝页上翻车：带 ¥ 的次级金额/日期碎片会压过独立
+        // 成行的真实金额）：独立成行最优先；年份样候选降级；
+        // 再按带符号 > 强候选 > 普通候选分级；带总额标签的
+        // 降级；同级内取字号最大、位置最靠前者。各级都只是
+        // 排序不是剔除——页面上只有一个候选时它仍然当选。
+        val main = candidates.minWithOrNull(
+            compareBy<AmountCandidate> { if (it.standalone) 0 else 1 }
+                .thenBy { if (it.yearLike) 1 else 0 }
+                .thenBy { it.classRank }
+                .thenBy { if (it.labeledTotal) 1 else 0 }
+                .thenByDescending { it.sizePx }
                 .thenBy { it.itemIndex }
                 .thenBy { it.matchStart },
         ) ?: return Outcome(null, "没找到金额")
@@ -253,12 +338,21 @@ object BillPageParser {
 
         val merchant = extractMerchant(lines, items, main, income)
         val time = extractTime(lines, joined)
+        // 还款类账单的默认落点建议（v1.11.35）：花呗/信用卡
+        // 还款在小星里是借贷或转账，不是消费支出——页面出现
+        // 「还款成功」时建议按借贷-还款预选，确认窗里可改。
+        val loanChild = if (joined.contains("还款成功")) "还款" else null
         return Outcome(
             ParsedBill(
-                type = if (income) "收入" else "支出",
+                type = when {
+                    loanChild != null -> "借贷"
+                    income -> "收入"
+                    else -> "支出"
+                },
                 amount = main.value,
                 merchant = merchant,
                 timeMillis = time,
+                loanChild = loanChild,
             ),
             "命中",
             detail,

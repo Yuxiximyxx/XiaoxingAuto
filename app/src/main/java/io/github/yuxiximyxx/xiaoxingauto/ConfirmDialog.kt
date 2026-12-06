@@ -2,7 +2,6 @@ package io.github.yuxiximyxx.xiaoxingauto
 
 import android.app.Activity
 import android.app.Dialog
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.WindowManager
@@ -53,6 +52,9 @@ import java.util.Locale
  *   入账通知也都经它回模块进程执行，本类只负责 UI 与拉起
  *   Scheme。提交后在宿主内补一个 Toast「已记账 ¥X」作即时
  *   反馈——通知权限没开时也看得见（反馈 3 的兜底）。
+ *   例外（v1.11.38）：磁贴手动触发带 `bypassDedup` 时跳
+ *   过预检直接弹（手动不做去重）；标记照常回写，busy 防
+ *   叠窗守卫与手动无关、照常生效。
  * - 同一进程同时只允许一个确认 Dialog（busy 守卫）：双通道
  *   几乎同时命中时，后到的直接放弃，进程内去重与落盘
  *   shown 窗口本来也会拦下它。
@@ -69,6 +71,8 @@ object ConfirmDialog {
      * 请求直弹。去重预检是异步的：放行才真正 show；被抑制
      * 只记日志；show 本身抛异常时调 [fallback] 回落旧路径。
      * 调用方一旦把请求交进来就视为已处理（抑制也是处理）。
+     * [bypassDedup]（磁贴手动触发，v1.11.38）跳过预检直接
+     * 弹——手动点一次弹一次；busy 防叠窗不算去重，照常拦。
      */
     fun requestShow(
         activity: Activity,
@@ -78,6 +82,8 @@ object ConfirmDialog {
         merchant: String,
         timeMillis: Long,
         channel: String,
+        loanChild: String? = null,
+        bypassDedup: Boolean = false,
         fallback: () -> Unit,
     ) {
         if (busy) {
@@ -94,6 +100,17 @@ object ConfirmDialog {
         }
         busy = true
         busyHost = WeakReference(activity)
+        if (bypassDedup) {
+            try {
+                showInternal(activity, source, type, amount, merchant, timeMillis, channel, loanChild)
+            } catch (t: Throwable) {
+                busy = false
+                busyHost = null
+                DiagLog.log(activity, "confirm", "Dialog 直弹失败（手动绕过去重），回落旧路径: $t")
+                fallback()
+            }
+            return
+        }
         val pageChannel = channel == ConfirmActivity.CHANNEL_PAGE
         RemoteConfirmStore.checkSuppress(
             activity, type, amount, merchant, timeMillis, pageChannel,
@@ -108,7 +125,7 @@ object ConfirmDialog {
                 return@checkSuppress
             }
             try {
-                showInternal(activity, source, type, amount, merchant, timeMillis, channel)
+                showInternal(activity, source, type, amount, merchant, timeMillis, channel, loanChild)
             } catch (t: Throwable) {
                 busy = false
                 busyHost = null
@@ -126,6 +143,7 @@ object ConfirmDialog {
         merchant: String,
         timeMillis: Long,
         channel: String,
+        loanChild: String?,
     ) {
         val pageChannel = channel == ConfirmActivity.CHANNEL_PAGE
         val config = ConfigStore.fetchCached(activity)
@@ -134,6 +152,17 @@ object ConfirmDialog {
         } else {
             "时间：现在（点记账的时刻）"
         }
+
+        // 磨砂质感（v1.11.39，规范 §9.5/§9.6）：此窗弹在宿主
+        // 进程内、真液态采样做不到，改走系统跨窗口模糊——
+        // 系统开关开着才给窗口加 blurBehind，ConfirmSheet 同
+        // 步切半透明磨砂填充 + 高光描边；系统不给模糊时全量
+        // 回退原来的实色卡（不黑屏/白屏，布局字段不动）。
+        val frosted = runCatching {
+            val wm = activity.getSystemService(android.content.Context.WINDOW_SERVICE)
+                as android.view.WindowManager
+            android.os.Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
+        }.getOrDefault(false)
 
         val owners = DialogOwners()
         owners.savedStateController.performRestore(null)
@@ -159,14 +188,22 @@ object ConfirmDialog {
                     amount0 = amount,
                     merchant = merchant,
                     timeLabel = timeLabel,
+                    loanChild0 = loanChild,
+                    frosted = frosted,
                     onCancel = { dialog?.dismiss() },
-                    onSubmit = { t, amt, category, account, remark ->
+                    onSubmit = { t, amt, category, child, account, account2, remark ->
                         val uri = ConfirmFlow.buildSchemeUri(
-                            t, amt, category, account, remark, merchant, timeMillis,
+                            t, amt, category, child, account, account2, remark, merchant, timeMillis,
                         )
-                        try {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        } catch (e: Throwable) {
+                        // v1.0.9 分级投递：全程日志（URI 脱敏金额
+                        // 全量、处理方、startActivity 成败、窗口
+                        // 焦点佐证），没发出去就不许走「已记账」
+                        // 口径——小星是预填编辑页，投递成功只算
+                        // 已打开小星、待用户在小星里点保存。
+                        val delivery = SchemeDelivery.deliver(
+                            activity, uri, activity, "$t ¥${ConfirmFlow.formatAmount(amt)} $merchant",
+                        ) { line -> DiagLog.log(activity, "scheme", line.removePrefix("[scheme] ")) }
+                        if (delivery == SchemeDelivery.Result.FAILED) {
                             Toast.makeText(activity, ConfirmFlow.SCHEME_FAIL_HINT, Toast.LENGTH_LONG)
                                 .show()
                             return@ConfirmSheet
@@ -187,12 +224,25 @@ object ConfirmDialog {
                         RemoteConfirmStore.notifyBooked(
                             activity, t, amountText, category, account, merchant,
                         )
+                        // 待回查登记：小星探针下次运行去小星账本
+                        // 里核对这笔是否真落库，结果落 [verify] 日志
+                        RemoteConfirmStore.markVerifyPending(
+                            activity, amt, t, System.currentTimeMillis(),
+                        )
+                        val accountDesc = if (account2.isNullOrBlank()) {
+                            account
+                        } else {
+                            "$account→$account2"
+                        }
                         DiagLog.log(
                             activity, "confirm",
-                            "已记账（Dialog）：$t ¥$amountText $merchant（$account）",
+                            "已投递小星（待保存）：$t ¥$amountText $merchant（$accountDesc）",
                         )
                         // 即时反馈兜底：不依赖通知权限，宿主内直接可见
-                        Toast.makeText(activity, "已记账 ¥$amountText", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            activity, "已打开小星，点保存完成记账 ¥$amountText",
+                            Toast.LENGTH_SHORT,
+                        ).show()
                         dialog?.dismiss()
                     },
                 )
@@ -209,6 +259,15 @@ object ConfirmDialog {
             )
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            if (frosted) {
+                addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (android.os.Build.VERSION.SDK_INT >= 32) {
+                    attributes = attributes.apply {
+                        blurBehindRadius =
+                            (28 * activity.resources.displayMetrics.density).toInt()
+                    }
+                }
+            }
         }
         d.setOnDismissListener {
             runCatching { owners.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE) }
@@ -228,7 +287,10 @@ object ConfirmDialog {
         owners.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         owners.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         RemoteConfirmStore.mark(activity, "shown", type, amount, merchant, timeMillis, pageChannel)
-        DiagLog.log(activity, "confirm", "Dialog 直弹已展示：$type ¥$amount $merchant（通道 $channel）")
+        DiagLog.log(
+            activity, "confirm",
+            "Dialog 直弹已展示：$type ¥$amount $merchant（通道 $channel，磨砂模糊 ${if (frosted) "开" else "关（回退实色）"}）",
+        )
     }
 
     /**
