@@ -15,12 +15,12 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.ViewTreeLifecycleOwner
-import androidx.lifecycle.ViewTreeViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.ViewTreeSavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -143,9 +143,9 @@ object ConfirmDialog {
         var dialog: Dialog? = null
 
         val composeView = ComposeView(activity)
-        ViewTreeLifecycleOwner.set(composeView, owners)
-        ViewTreeViewModelStoreOwner.set(composeView, owners)
-        ViewTreeSavedStateRegistryOwner.set(composeView, owners)
+        composeView.setViewTreeLifecycleOwner(owners)
+        composeView.setViewTreeViewModelStoreOwner(owners)
+        composeView.setViewTreeSavedStateRegistryOwner(owners)
         composeView.setContent {
             val dark = isSystemInDarkTheme()
             val controller = remember(dark) {
