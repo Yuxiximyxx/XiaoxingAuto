@@ -17,7 +17,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 账单页识别通道（v1.0.1 新增，v1.0.2 修 H5 取文，v1.0.3 修
- * 取文选错控件）：在微信/支付宝进程内注册 Activity 生命周期
+ * 取文选错控件，v1.0.4 加固 JS 取文）：在微信/支付宝进程内
+ * 注册 Activity 生命周期
  * 回调，当前台 Activity 疑似支付成功页/账单详情页时，遍历其
  * View 树（含弹窗窗口）收集文本，交给 [BillPageParser] 按
  * 账单语义提取金额、商户、时间、方向，命中后走与通知通道
@@ -54,6 +55,24 @@ import java.util.concurrent.ConcurrentHashMap
  *   rawUrl/shortUrl/webpageTitle 三个键记具体值，其余仍只
  *   记 key。
  *
+ * v1.0.4 的修法（真机日志实证：v1.0.3 已选中真 WebView
+ * com.tencent.mm.ui.widget.MMWebView、evaluateJavascript 也
+ * 调用成功，但旧脚本只取 document.body.innerText，在 tenpay
+ * 账单详情页——从微信支付模板消息点进的 SPA——三次扫描全
+ * 返回空，无弹窗）：
+ * - 取文脚本升级为一次返回 JSON：页面状态（readyState、
+ *   href、title）、三路正文（body.innerText、body.textContent、
+ *   同源子 frame 的 textContent 拼接，跨源 frame 跳过并计数）、
+ *   frame 总数与 documentElement.outerHTML 长度；正文按
+ *   inner → text → frames 取第一个非空的；
+ * - 空结果不再算「该候选可用」：回调返回全空时继续试下一个
+ *   候选，本候选靠后续扫描重试；扫描窗口延长到 15 秒
+ *   （0.6/2/4/7/10/15），readyState 未 complete 或正文为空
+ *   都不算最终未命中；
+ * - 诊断：每次 JS 返回记一行摘要（readyState、正文来源、
+ *   各字段长度、frame 数、htmlLen），未命中原因据此写清，
+ *   下一轮能区分是时机问题还是结构问题。
+ *
  * 页面判定双条件不变：类名关键词只是初筛（wallet/bill/
  * cashier/pay/trade/order/h5/webview…），最终以文本里同时
  * 有金额与账单语义为准，不绑死任何混淆类名。
@@ -66,11 +85,105 @@ object PageCapture {
         "money", "balance", "record", "detail",
     )
 
-    /** resumed 后的扫描时刻（毫秒）：H5 加载慢，多点补扫。 */
-    private val SCAN_DELAYS_MS = longArrayOf(600, 2_000, 4_000, 7_000, 10_000)
+    /** resumed 后的扫描时刻（毫秒）：H5 加载慢，多点补扫；v1.0.4 延长到 15 秒。 */
+    private val SCAN_DELAYS_MS = longArrayOf(600, 2_000, 4_000, 7_000, 10_000, 15_000)
 
-    /** JS 回调迟迟不回时，未命中日志的兜底落点（相对 resumed）。 */
-    private const val MISS_FINALIZE_DELAY_MS = 14_000L
+    /** JS 回调迟迟不回时，未命中日志的兜底落点（相对 resumed，须晚于最后一次扫描+一轮尝试链）。 */
+    private const val MISS_FINALIZE_DELAY_MS = 19_000L
+
+    /**
+     * v1.0.4 取文脚本：一次返回一个 JSON 字符串——页面状态
+     * （readyState、href、title）、三路正文（body.innerText、
+     * body.textContent、同源子 frame 的 textContent 拼接，
+     * 跨源 frame 跳过并计数）、frame 总数与 outerHTML 长度。
+     * v1.0.3 只取 innerText，在 tenpay 账单详情 SPA 上三次
+     * 全空（内容未渲染完、或正文在子 frame 里）。各正文字段
+     * 在脚本里截到 20000 字，防超长页撑爆回调通道。
+     */
+    private val JS_SCRIPT = """
+        (function(){
+          function cap(s,n){ s = s || ''; return s.length > n ? s.substring(0, n) : s; }
+          var out = {readyState:'', href:'', title:'', inner:'', text:'', frames:'', frameCount:0, frameSkipped:0, htmlLen:0};
+          try { out.readyState = document.readyState || ''; } catch(e){}
+          try { out.href = location.href || ''; } catch(e){}
+          try { out.title = document.title || ''; } catch(e){}
+          try { out.htmlLen = document.documentElement ? document.documentElement.outerHTML.length : 0; } catch(e){}
+          try { out.inner = cap(document.body ? document.body.innerText : '', 20000); } catch(e){}
+          try { out.text = cap(document.body ? document.body.textContent : '', 20000); } catch(e){}
+          var wins = [];
+          try {
+            var fs = window.frames;
+            for (var i = 0; i < fs.length; i++) { try { wins.push(fs[i]); } catch(e){} }
+            var ifs = document.querySelectorAll('iframe');
+            for (var j = 0; j < ifs.length; j++) {
+              try { var w = ifs[j].contentWindow; if (w && wins.indexOf(w) < 0) wins.push(w); } catch(e){}
+            }
+          } catch(e){}
+          out.frameCount = wins.length;
+          var parts = [];
+          for (var k = 0; k < wins.length; k++) {
+            try {
+              var d = wins[k].document;
+              var t = d && d.body ? (d.body.textContent || '') : '';
+              if (t) parts.push(t);
+            } catch(e){ out.frameSkipped++; }
+          }
+          out.frames = cap(parts.join('\n'), 20000);
+          return JSON.stringify(out);
+        })()
+    """.trimIndent()
+
+    /** 取文脚本的返回体（[JS_SCRIPT] 的 JSON 解出后）。 */
+    private class JsPayload(
+        val readyState: String,
+        val href: String,
+        val title: String,
+        val inner: String,
+        val text: String,
+        val frames: String,
+        val frameCount: Int,
+        val frameSkipped: Int,
+        val htmlLen: Int,
+    ) {
+        /** 正文按 inner → text → frames 的顺序取第一个非空，返回（来源, 正文）；全空返回 null。 */
+        fun bodyText(): Pair<String, String>? {
+            if (inner.isNotBlank()) return "inner" to inner
+            if (text.isNotBlank()) return "text" to text
+            if (frames.isNotBlank()) return "frames" to frames
+            return null
+        }
+
+        /** 诊断摘要一行：readyState、正文来源、各字段长度、frame 数、htmlLen。 */
+        fun summary(): String =
+            "readyState=$readyState 正文来源=${bodyText()?.first ?: "无"} " +
+                "inner=${inner.length} text=${text.length} frames=${frames.length} " +
+                "frameCount=$frameCount frameSkipped=$frameSkipped htmlLen=$htmlLen title=$title"
+    }
+
+    /**
+     * 解 JS 回调：先按 [JS_SCRIPT] 的 JSON 解；解不出（异常
+     * WebView 直接回纯文本）就把整段文本当 inner 正文兜底。
+     */
+    private fun parseJsPayload(raw: String?): JsPayload? {
+        val decoded = decodeJsString(raw) ?: return null
+        return try {
+            val obj = org.json.JSONObject(decoded)
+            JsPayload(
+                readyState = obj.optString("readyState"),
+                href = obj.optString("href"),
+                title = obj.optString("title"),
+                inner = obj.optString("inner"),
+                text = obj.optString("text"),
+                frames = obj.optString("frames"),
+                frameCount = obj.optInt("frameCount"),
+                frameSkipped = obj.optInt("frameSkipped"),
+                htmlLen = obj.optInt("htmlLen"),
+            )
+        } catch (t: Throwable) {
+            if (decoded.isBlank()) null
+            else JsPayload("", "", "", decoded, "", "", 0, 0, 0)
+        }
+    }
 
     /** 单个候选等 JS 回调的上限：超时就试下一个候选。 */
     private const val JS_ATTEMPT_TIMEOUT_MS = 3_000L
@@ -337,12 +450,14 @@ object PageCapture {
         )
 
     /**
-     * 对候选逐个反射调 evaluateJavascript 取 innerText：排序后
-     * 从第一个开始试，任一候选的回调返回（哪怕返回空）即视为
-     * 该候选可用、用它取文并停止尝试其余；同步报错或回调超时
-     * 则试下一个。回调到达后立刻把文本合并进原生文本再解析
-     * 一次，命中即触发确认窗，不等下一次扫描。一条尝试链进行
-     * 中时，后续扫描不重复发链（链结束后的扫描会再发）。
+     * 对候选逐个反射调 evaluateJavascript 取文：排序后从第一
+     * 个开始试，任一候选返回**非空正文**即用它并停止尝试
+     * 其余；同步报错、回调超时、或回调返回全空（v1.0.4 起，
+     * SPA 未渲染完时 innerText/textContent/frames 都可能空）
+     * 都试下一个，本候选靠后续扫描重试。回调到达后立刻把
+     * 文本合并进原生文本再解析一次，命中即触发确认窗，不等
+     * 下一次扫描。一条尝试链进行中时，后续扫描不重复发链
+     * （链结束后的扫描会再发）。
      */
     private fun fireJsEval(
         activity: Activity,
@@ -400,23 +515,46 @@ object PageCapture {
                 settled = true
                 handler.removeCallbacks(timeout)
                 state.jsPending--
-                state.evalChainActive = false
+                if (state.triggered || activity.isFinishing || activity.isDestroyed) {
+                    state.evalChainActive = false
+                    return@evalJsText
+                }
+                val payload = parseJsPayload(raw)
+                val pageUrl = payload?.href?.takeIf { it.isNotBlank() } ?: url
+                val body = payload?.bodyText()
+                // 每次 JS 返回都记一行摘要：下一轮靠它区分是
+                // 时机问题（readyState 未 complete、正文全空）
+                // 还是结构问题（htmlLen 很大但三路正文都空）。
                 DiagLog.log(
                     activity, "page-js",
-                    "${activity.javaClass.name} 候选[$index/${sorted.size}] $wvClass 取文成功",
+                    "${activity.javaClass.name} 候选[$index/${sorted.size}] $wvClass " +
+                        (payload?.summary() ?: "JS 返回无法解析（原始长度 ${(raw ?: "").length}）"),
                 )
-                if (state.triggered || activity.isFinishing || activity.isDestroyed) {
+                if (body == null) {
+                    // 全空不算这个候选可用：继续试下一个候选，
+                    // 本候选靠后续扫描（窗口已延长到 15 秒）重试。
+                    state.lastJsInfo = if (payload != null) {
+                        "JS 返回全空：readyState=${payload.readyState}, " +
+                            "htmlLen=${payload.htmlLen}, frames=${payload.frameCount}" +
+                            "（webview=$wvClass url=$pageUrl）"
+                    } else {
+                        "JS 返回空（webview=$wvClass url=$pageUrl）"
+                    }
+                    logJsInfoOnce(activity, state, wvClass, pageUrl, state.lastJsInfo)
+                    tryCandidate(activity, source, state, sorted, index + 1, baseItems, treeReason)
                     return@evalJsText
                 }
-                val text = decodeJsString(raw)
-                if (text.isNullOrBlank()) {
-                    state.lastJsInfo = "JS 返回空（webview=$wvClass url=$url）"
-                    logJsInfoOnce(activity, state, wvClass, url, "JS 返回空")
-                    maybeLogMissFromJs(activity, state, treeReason, baseItems)
-                    return@evalJsText
-                }
-                state.lastJsInfo = "JS 返回 ${text.length} 字（webview=$wvClass url=$url）"
-                logJsInfoOnce(activity, state, wvClass, url, "JS 返回 ${text.length} 字")
+                state.evalChainActive = false
+                val (bodySource, text) = body
+                state.lastJsInfo = "JS 返回正文 ${text.length} 字（来源=$bodySource" +
+                    (payload?.let {
+                        "，readyState=${it.readyState}，htmlLen=${it.htmlLen}，frames=${it.frameCount}"
+                    } ?: "") +
+                    "；webview=$wvClass url=$pageUrl）"
+                logJsInfoOnce(
+                    activity, state, wvClass, pageUrl,
+                    "JS 返回正文 ${text.length} 字（来源=$bodySource）",
+                )
                 val merged = ArrayList(baseItems)
                 text.split('\n').map { it.trim() }.filter { it.isNotBlank() }
                     .forEach { merged.add(TextItem(it, 0f)) }
@@ -507,7 +645,7 @@ object PageCapture {
                 arrayOf(callbackType),
                 handler,
             )
-            method.invoke(target, "document.body ? document.body.innerText : ''", proxy)
+            method.invoke(target, JS_SCRIPT, proxy)
         } catch (t: Throwable) {
             onError(t.cause ?: t)
         }

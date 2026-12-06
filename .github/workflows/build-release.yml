@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.3-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.4-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.3-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.4-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,20 +68,20 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.3
-          name: XiaoxingAuto 1.0.3 — 修账单页取文选错控件
+          tag_name: v1.0.4
+          name: XiaoxingAuto 1.0.4 — 加固账单页 JS 取文
           body: |
-            ## 小星自动记账 1.0.3（第 4 次迭代）
+            ## 小星自动记账 1.0.4（第 5 次迭代）
 
-            修账单页取文选错控件：1.0.2 强停微信后的真机日志实证，取文按「类名含 WebView + 面积最大」选中的是 WebViewKeyboardLinearLayout——那只是防键盘遮挡的布局容器，名字里带 WebView 而已，根本没有取文方法（JS 报错 NoSuchMethodException），真正的 XWeb WebView 在它里面从没被试过。
+            加固微信账单页 JS 取文：1.0.3 真机日志实证，控件已找对（com.tencent.mm.ui.widget.MMWebView）、evaluateJavascript 调用也通了，但旧脚本只读 document.body.innerText，在 tenpay 账单详情页（从微信支付模板消息点进的 SPA）上三次扫描全返回空，没有弹窗。
 
-            - 候选逐个试：把页面里所有类名带 WebView/XWeb 的控件都收集起来（包括布局容器里面的子控件），逐个尝试取文，任一成功即停，不再只试面积最大的一个；单个候选回调超时会自动试下一个；
-            - 候选排序：有取文方法的、类名像真 WebView（XWeb/TBS/以 WebView 结尾）的排前面，纯布局容器垫底；每次尝试的控件类名与成功/失败原因都记进诊断日志；
-            - 诊断再补强：疑似账单页会转储一份控件树类名清单（类名带 WebView 的标星），intent 里的 rawUrl、shortUrl、webpageTitle 改记具体值，方便认页面类型；
-            - 通知通道、账单页判定、去重、确认窗、设置开关与 1.0.2 相同。
+            - 取文脚本升级：一次返回一个 JSON——readyState、页面地址与标题、三路正文（body.innerText、body.textContent、同源子 frame 的 textContent 拼接，跨源 frame 跳过并计数）、frame 总数与页面 HTML 长度；正文按 innerText → textContent → 子 frame 的顺序取第一个非空的；
+            - 空结果不再停链：JS 返回全空时继续试下一个 WebView 候选，同一候选靠后续扫描重试；扫描窗口从 10 秒延长到 15 秒（0.6/2/4/7/10/15 秒），readyState 没到 complete 或正文为空都不算最终未命中；
+            - 诊断加强：每次 JS 返回记一行摘要（readyState、正文来源、各字段长度、frame 数与跳过数、HTML 长度、标题），未命中原因据此写清，下一轮能区分是时机问题还是结构问题；
+            - 候选排序与逐个试、控件树转储、通知通道、账单页判定、去重、确认窗、设置与 1.0.3 相同。
 
-            作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。
+            作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。装后请强停微信再验。
 
-            ⚠️ 未真机验证：请先验微信账单详情页打开一笔旧账单能不能弹确认窗；若仍未命中，把设置页「诊断日志」复制回传——新版日志里有逐个候选的尝试结果与控件树类名清单，照着继续修。
+            ⚠️ 未真机验证：请验微信账单详情页打开一笔旧账单能不能弹确认窗；若仍不行，把设置页「诊断日志」复制回传——看 [page-js] 摘要行里的 readyState、htmlLen、frames 数，就能定案是时机问题还是结构问题。
 
           files: dist/*.apk
