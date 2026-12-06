@@ -2,9 +2,11 @@ package io.github.yuxiximyxx.xiaoxingauto
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
 import de.robv.android.xposed.XC_MethodHook
@@ -16,7 +18,10 @@ import org.json.JSONObject
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 小星账户同步（v1.11.39 新增，只读）：在小星记账进程内读它
@@ -191,9 +196,17 @@ object XiaoxingAccountSync {
         }
         when (val r = readAccounts(app)) {
             is ReadResult.Ok -> {
-                done.set(true)
                 trace("第 $round 轮结果：读取成功，${r.pairs.size} 个账户，准备送回模块")
-                sendAccounts(app, r.pairs)
+                if (sendAccounts(app, r.pairs)) {
+                    done.set(true)
+                } else if (last) {
+                    // 最后一轮三通道仍全灭：把 send 环节报回去记状态
+                    sendFailure(app, "send")
+                } else {
+                    // 本轮没送达就不置 done：下一轮连读带送
+                    // 一起重试（落盘幂等，重复读送无害）
+                    trace("第 $round 轮结果：读到清单但三通道都没送达，下一轮重试")
+                }
             }
             is ReadResult.Fail -> {
                 DiagLog.log(app, "sync", "读取失败 stage=${r.stage}：${r.detail}")
@@ -224,16 +237,18 @@ object XiaoxingAccountSync {
     }
 
     /**
-     * v1.0.13 广播兜底通道：模块 App 更新后处于 stopped
-     * 状态、还没被打开过时，系统解析不到它的 ContentProvider
-     * ——ContentResolver.call 直接抛 Unknown authority
-     * （v1.0.11 真机铁证实证：25 个账户已读到，stage=send
-     * 死在这里）。显式广播 + [Intent.FLAG_INCLUDE_STOPPED_PACKAGES]
-     * 正是为投递给 stopped 应用设计的：组件名写死模块的
-     * SyncReceiver，不依赖 Provider 解析，接收器落盘路径与
-     * Provider 通道完全一致。广播是发后不管、没有回执，
-     * 投递成功只能算「已投递」；后续轮次主通道恢复后还会
-     * 再送一遍，落盘幂等、重复无害。
+     * 广播兜底通道（v1.0.13 引入，v1.0.14 起降为第三通道
+     * 垫底）：模块 App 更新后处于 stopped 状态、还没被打开
+     * 过时，系统解析不到它的 ContentProvider——ContentResolver
+     * .call 直接抛 Unknown authority（v1.0.11 真机铁证实证：
+     * 25 个账户已读到，stage=send 死在这里）。显式广播 +
+     * [Intent.FLAG_INCLUDE_STOPPED_PACKAGES] 组件名写死模块
+     * 的 SyncReceiver，不依赖 Provider 解析，接收器落盘路径
+     * 与 Provider 通道完全一致。但 v1.0.13 真机实证它在这台
+     * MagicOS 上「已投递」却石沉大海、且广播发后不管、没有
+     * 回执无从分辨——故 v1.0.14 起只垫底：排在 Provider 与
+     * 活动桥之后，投出去不抛异常仍算送达（落盘幂等，后续
+     * 轮次还会再送），真回执只认活动桥的 ACK。
      */
     private fun sendFallbackBroadcast(
         app: Application,
@@ -640,28 +655,49 @@ object XiaoxingAccountSync {
 
     // ---------- 回送模块进程 ----------
 
-    private fun sendAccounts(app: Application, pairs: List<Pair<String, String>>) {
+    /**
+     * 送回三通道（v1.0.14 定版顺序）：Provider 直连 → 前台
+     * 活动桥 → 广播兜底，任一送达即止、返回 true；三通道
+     * 全灭返回 false，由 [attempt] 决定下一轮重试还是在最
+     * 后一轮报 send 失败。
+     *
+     * 为什么是这个顺序：Provider 直连最轻、模块在前台/已
+     * 运行时一次 binder 就到；这台 MagicOS 上模块不在前台
+     * 时 Provider 解析被系统挡（Unknown authority 全进程
+     * 复现）、广播唤醒又石沉大海且无回执——活动桥补在中间：
+     * 探针在正处前台的小星进程里显式拉起模块的透明桥页
+     * 落盘，落盘后回发 ACK 广播，收到回执才算真送达（见
+     * [sendViaBridge]）；广播兜底只剩垫底价值（发后不管、
+     * 无回执，投出去不抛异常就算它送达，与 v1.0.13 同口径）。
+     */
+    private fun sendAccounts(app: Application, pairs: List<Pair<String, String>>): Boolean {
         val arr = JSONArray()
         for ((group, name) in pairs) {
             arr.put(JSONObject().put("group", group).put("name", name))
         }
         val json = arr.toString()
+        // 通道一：Provider 直连
         try {
             val extras = Bundle().apply {
                 putString(ConfigStore.KEY_SYNC_JSON, json)
             }
             val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_ACCOUNTS, null, extras)
-            DiagLog.log(app, "sync", "账户同步已送回模块：${pairs.size} 个账户")
+            DiagLog.log(app, "sync", "账户同步已送回模块（Provider 直连）：${pairs.size} 个账户")
             trace("同步结果：已送回模块（主通道 Provider），${pairs.size} 个账户")
-            return
+            return true
         } catch (t: Throwable) {
             DiagLog.log(app, "sync", "账户同步主通道送回失败（send 环节）: $t")
-            trace("同步结果：主通道送回失败 stage=send：$t，改走广播兜底通道")
+            trace("同步结果：主通道送回失败 stage=send：$t，改走活动桥通道")
         }
-        // v1.0.13：主通道失败（典型是模块 App 处于 stopped
-        // 状态、Provider 不可解析）立刻改走广播兜底通道，
-        // 不等下一轮；后续轮次主通道恢复也可再成功，落盘幂等。
+        // 通道二：前台活动桥（带 ACK 真回执）
+        if (sendViaBridge(app, json)) {
+            DiagLog.log(app, "sync", "账户同步已送回模块（活动桥通道，ACK 已确认）：${pairs.size} 个账户")
+            trace("同步结果：已送回模块（活动桥，ACK 已确认），${pairs.size} 个账户")
+            return true
+        }
+        trace("同步结果：活动桥未确认落盘，改走广播兜底通道")
+        // 通道三：广播兜底（v1.0.13 通道，发后不管、垫底）
         val extras = Bundle().apply {
             putString(ConfigStore.KEY_SYNC_JSON, json)
         }
@@ -669,11 +705,96 @@ object XiaoxingAccountSync {
                 app, ConfigStore.ACTION_SYNC_ACCOUNTS, extras, "账户清单 ${pairs.size} 个",
             )
         ) {
-            DiagLog.log(app, "sync", "账户同步已改走广播兜底通道送回：${pairs.size} 个账户")
-            trace("同步结果：已送回模块（兜底通道广播），${pairs.size} 个账户")
-        } else {
-            trace("同步结果：两个通道都送不回去 stage=send")
-            sendFailure(app, "send")
+            DiagLog.log(app, "sync", "账户同步已改走广播兜底通道送回：${pairs.size} 个账户（无回执）")
+            trace("同步结果：已投递（兜底通道广播，无回执），${pairs.size} 个账户")
+            return true
+        }
+        trace("同步结果：三个通道都送不回去 stage=send")
+        return false
+    }
+
+    // ---------- 前台活动桥（v1.0.14，带 ACK 回执） ----------
+
+    /** 等桥页落盘回执的最长秒数：桥页 onCreate 同步落盘，正常亚秒级返回，6s 是给系统调度留的宽限。 */
+    private const val BRIDGE_ACK_TIMEOUT_MS = 6_000L
+
+    private val ackSeq = AtomicLong(0)
+
+    @Volatile
+    private var ackLatch: CountDownLatch? = null
+
+    @Volatile
+    private var ackToken: String? = null
+
+    /**
+     * ACK 动态接收器：注册在小星主进程里，进程活着时模块
+     * 回发的显式广播必达；暗号（token）对上才敲钟，防别处
+     * 的同名广播误触。每次走桥前注册、等完即注销，不在小星
+     * 进程里留常驻接收器。
+     */
+    private val ackReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val token = intent?.getStringExtra(ConfigStore.KEY_SYNC_TOKEN)
+            if (token != null && token == ackToken) {
+                ackLatch?.countDown()
+            }
+        }
+    }
+
+    /**
+     * 通道二本体：先挂好 ACK 接收器，再以小星进程（正处
+     * 前台）显式 startActivity 拉起模块的透明
+     * SyncBridgeActivity（payload 与暗号放 extra），等回执：
+     * 收到 = 模块已落盘、真送达；超时 = 未确认，交回
+     * [sendAccounts] 走下一通道。全程在本类的后台同步线程
+     * 上等，不占小星主线程。
+     */
+    private fun sendViaBridge(app: Application, json: String): Boolean {
+        val token = "${System.currentTimeMillis()}-${ackSeq.incrementAndGet()}"
+        val latch = CountDownLatch(1)
+        ackToken = token
+        ackLatch = latch
+        var registered = false
+        try {
+            app.registerReceiver(
+                ackReceiver,
+                IntentFilter(ConfigStore.ACTION_SYNC_ACK),
+                Context.RECEIVER_EXPORTED,
+            )
+            registered = true
+            val intent = Intent().apply {
+                component = ComponentName(
+                    "io.github.yuxiximyxx.xiaoxingauto",
+                    "io.github.yuxiximyxx.xiaoxingauto.SyncBridgeActivity",
+                )
+                putExtra(ConfigStore.KEY_SYNC_JSON, json)
+                putExtra(ConfigStore.KEY_SYNC_TOKEN, token)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
+                )
+            }
+            app.startActivity(intent)
+            trace("活动桥已拉起，等落盘回执 ACK（最长 ${BRIDGE_ACK_TIMEOUT_MS / 1000}s）")
+            val ok = latch.await(BRIDGE_ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            trace(
+                if (ok) {
+                    "活动桥回执：ACK 已收到，模块确认已落盘"
+                } else {
+                    "活动桥回执：ACK 超时未达，本通道算失败"
+                },
+            )
+            return ok
+        } catch (t: Throwable) {
+            trace("活动桥通道异常: $t")
+            return false
+        } finally {
+            if (registered) {
+                runCatching { app.unregisterReceiver(ackReceiver) }
+            }
+            ackLatch = null
+            ackToken = null
         }
     }
 

@@ -33,7 +33,9 @@ class SyncReceiver : BroadcastReceiver() {
                     LogStore.append(context, "[sync] 广播兜底通道收到空的同步清单，已忽略")
                     return
                 }
-                val merged = ConfigStore.applySyncedAccounts(context, groups)
+                val merged = ConfigStore.applySyncedAccounts(
+                    context, groups, ConfigStore.CHANNEL_BROADCAST,
+                )
                 // 探针心跳一并补记：能送回清单就说明探针活着，
                 // 设置页的存活判断不该因为主通道不通而误报无心跳
                 ConfigStore.applySyncAttempt(context)

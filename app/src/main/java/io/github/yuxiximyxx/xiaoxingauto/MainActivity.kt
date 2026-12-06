@@ -57,6 +57,8 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonColors
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -106,6 +108,17 @@ import java.util.Locale
  * （§11）：改名/删组/删除走同一 EditTextButton（64×40dp、
  * 圆角 16dp 写死、间距 8dp），输入框旁的主按钮与输入框
  * 同高对齐。
+ *
+ * v1.0.14 真机投诉再修账户区按钮：v1.0.12 的 64dp 写死宽
+ * 是个坑——miuix 按钮默认 insideMargin 横向 16dp×2，写死
+ * 64dp 后只剩 32dp 给文字，两字按钮被挤成竖排巨块（改名/
+ * 删组/删除全中招，截图实证）；输入行主按钮 fillMaxHeight
+ * 又被两行高的输入框撑成大块。本版统一改内容定宽：高
+ * 40dp、横 padding 16dp、minWidth 0、文字单行不换行
+ * （maxLines=1、softWrap=false），组头按钮行/账户行/添加
+ * 输入行三处同规格，间距 8dp。同步状态区另补一行「上次
+ * 同步来源：经由 X · 时刻」（配合 v1.0.14 同步第三通道
+ * 活动桥，见 XiaoxingAccountSync）。
  */
 class MainActivity : ComponentActivity() {
 
@@ -431,6 +444,24 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
+        // 上次同步来源（v1.0.14）：同步成功后补一行小字——
+        // 经由哪个通道（Provider 直连/活动桥/广播兜底）送
+        // 回的 + 时刻，真机对账一眼看清走通的是哪条路；旧
+        // 存档没有通道记录时只报时刻。
+        if (config.syncMillis > 0) {
+            Text(
+                text = "上次同步来源：" +
+                    (if (config.syncChannel.isNotBlank()) {
+                        "经由${config.syncChannel} · "
+                    } else {
+                        ""
+                    }) +
+                    SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(config.syncMillis)),
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            )
+        }
         Text(
             text = "说明：账户名必须与小星里一模一样，分组名（如「储蓄卡」）不是账户、要选组里的具体卡；对不上小星落不了账。",
             fontSize = 12.sp,
@@ -459,12 +490,11 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
             )
         }
 
-        // 新增分组（手动组）。行高取输入框的固有高度、按钮
-        // fillMaxHeight 与输入框同高对齐（v1.0.12，§11）。
+        // 新增分组（手动组）。按钮走统一规格（v1.0.14）在
+        // 行内垂直居中，不再 fillMaxHeight 随输入框撑大。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Max)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -476,20 +506,15 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                modifier = Modifier.fillMaxHeight(),
-                minHeight = 48.dp,
-                cornerRadius = 16.dp,
-                onClick = {
-                    val name = newGroupName.trim()
-                    if (name.isNotEmpty() &&
-                        config.accountGroups.none { it.name == name }
-                    ) {
-                        replaceGroups(config.accountGroups + AccountGroup(name, emptyList()))
-                        newGroupName = ""
-                    }
-                },
-            ) { Text(text = "加分组") }
+            InputRowButton(text = "加分组") {
+                val name = newGroupName.trim()
+                if (name.isNotEmpty() &&
+                    config.accountGroups.none { it.name == name }
+                ) {
+                    replaceGroups(config.accountGroups + AccountGroup(name, emptyList()))
+                    newGroupName = ""
+                }
+            }
         }
 
         DefaultAccountRow("微信默认账户", config.wechatAccount, pickFor == "wx") {
@@ -518,21 +543,65 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
 }
 
 /**
- * 行内编辑钮的统一规格（v1.0.12，规范 §11）：设置页里
- * 改名 / 删组 / 删除这类低强调编辑动作全走这一处——高
- * 40dp（行内档下限）、宽 64dp 等宽、圆角 16dp 写死、字号
- * 走 miuix 默认。旧版各钮裸用 miuix 默认（minWidth 58dp +
- * 按内容自适应），同排钮被撑得宽高不一、参差不齐。
+ * 账户区按钮的统一规格（v1.0.14，规范 §11）：内容定宽——
+ * 高 40dp、横 padding 16dp、minWidth 0、圆角 16dp，文字
+ * 单行不换行（maxLines=1、softWrap=false）。组头按钮行、
+ * 账户行、添加输入行三处共用，只差填充与否（编辑类低强
+ * 调走 [EditTextButton]、输入行主按钮走 [InputRowButton]）。
+ *
+ * 为什么不用 miuix TextButton 本体、也不写死宽度：v1.0.12
+ * 给 TextButton 写死 64dp 宽，miuix 默认 insideMargin 横向
+ * 16dp×2 吃掉 32dp，剩 32dp 装不下两个汉字（按钮字号约
+ * 17sp），文字被挤成竖排、按钮随之膨胀成巨块（小乐真机
+ * 截图实证）。本版改用 miuix Button 本体自带 Text：颜色
+ * 映射与 TextButton 内部实现完全一致（textButtonColors
+ * 的四色原样搬进 ButtonColors），只把宽度交还给内容、
+ * 并给文字钉死单行。
  */
 @Composable
-private fun EditTextButton(text: String, onClick: () -> Unit) {
-    TextButton(
-        text = text,
+private fun AccountSpecButton(
+    text: String,
+    filled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = if (filled) {
+        ButtonDefaults.buttonColors()
+    } else {
+        val tc = ButtonDefaults.textButtonColors()
+        ButtonColors(
+            color = tc.color,
+            disabledColor = tc.disabledColor,
+            contentColor = tc.textColor,
+            disabledContentColor = tc.disabledTextColor,
+        )
+    }
+    Button(
         onClick = onClick,
-        modifier = Modifier.width(64.dp),
         cornerRadius = 16.dp,
+        minWidth = 0.dp,
         minHeight = 40.dp,
-    )
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        colors = colors,
+    ) {
+        Text(
+            text = text,
+            maxLines = 1,
+            softWrap = false,
+            style = MiuixTheme.textStyles.button,
+        )
+    }
+}
+
+/** 行内编辑钮（改名/删组/删除）：低强调文本钮形态，规格见 [AccountSpecButton]。 */
+@Composable
+private fun EditTextButton(text: String, onClick: () -> Unit) {
+    AccountSpecButton(text = text, filled = false, onClick = onClick)
+}
+
+/** 输入行主按钮（添加/保存/加分组）：填充形态，与编辑钮同高同规格，在输入行内垂直居中、不再随输入框高度撑大。 */
+@Composable
+private fun InputRowButton(text: String, onClick: () -> Unit) {
+    AccountSpecButton(text = text, filled = true, onClick = onClick)
 }
 
 /**
@@ -618,7 +687,6 @@ private fun AccountGroupEditor(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Max)
                 .padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -630,20 +698,15 @@ private fun AccountGroupEditor(
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                modifier = Modifier.fillMaxHeight(),
-                minHeight = 48.dp,
-                cornerRadius = 16.dp,
-                onClick = {
-                    val name = renameText.trim()
-                    if (name.isNotEmpty() &&
-                        (name == group.name || config.accountGroups.none { it.name == name })
-                    ) {
-                        onReplaceGroup(group.copy(name = name))
-                        renaming = false
-                    }
-                },
-            ) { Text(text = "保存") }
+            InputRowButton(text = "保存") {
+                val name = renameText.trim()
+                if (name.isNotEmpty() &&
+                    (name == group.name || config.accountGroups.none { it.name == name })
+                ) {
+                    onReplaceGroup(group.copy(name = name))
+                    renaming = false
+                }
+            }
         }
     }
     if (group.accounts.isEmpty()) {
@@ -691,7 +754,6 @@ private fun AccountGroupEditor(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Max)
                 .padding(horizontal = 28.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -703,18 +765,13 @@ private fun AccountGroupEditor(
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                modifier = Modifier.fillMaxHeight(),
-                minHeight = 48.dp,
-                cornerRadius = 16.dp,
-                onClick = {
-                    val name = newAccount.trim()
-                    if (name.isNotEmpty() && name !in config.accounts) {
-                        onReplaceGroup(group.copy(accounts = group.accounts + name))
-                        newAccount = ""
-                    }
-                },
-            ) { Text(text = "添加") }
+            InputRowButton(text = "添加") {
+                val name = newAccount.trim()
+                if (name.isNotEmpty() && name !in config.accounts) {
+                    onReplaceGroup(group.copy(accounts = group.accounts + name))
+                    newAccount = ""
+                }
+            }
         }
     }
 }

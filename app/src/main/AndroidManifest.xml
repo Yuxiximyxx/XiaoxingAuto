@@ -53,6 +53,24 @@
             android:theme="@style/Theme.XiaoxingAuto.Translucent"
             android:exported="true" />
 
+        <!-- 账户同步前台活动桥（v1.0.14）：小星进程探针在小星
+             前台时显式拉起本页送回账户清单——这台 MagicOS 上
+             模块未运行时 Provider 解析与广播唤醒都被系统挡住，
+             前台 startActivity 是最难挡、且能带真回执的通道。
+             透明主题 + 无动画 + 不进最近任务/历史，onCreate
+             落盘后立即 finish 并回发 ACK 广播，见
+             SyncBridgeActivity。必须 exported（调用方是小星
+             进程）；payload 只是账户名清单，与 Provider 同
+             口径不含敏感信息。 -->
+        <activity
+            android:name=".SyncBridgeActivity"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|fontScale|fontWeightAdjustment|keyboard|layoutDirection|locale|mcc|navigation|smallestScreenSize|touchscreen|uiMode"
+            android:theme="@style/Theme.XiaoxingAuto.Bridge"
+            android:exported="true" />
+
         <!-- 配置直供（荣耀工具箱 v1.6.5 起的已验范式）：hook 在
              微信/支付宝进程里经 call("get") 读配置（带缓存、
              异步刷新，不在通知回调里同步敲 binder）。配置不含

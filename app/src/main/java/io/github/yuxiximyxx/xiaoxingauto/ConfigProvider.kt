@@ -109,10 +109,12 @@ class ConfigProvider : ContentProvider() {
                     LogStore.append(ctx, "[sync] 收到空的同步清单，已忽略")
                     return null
                 }
-                val merged = ConfigStore.applySyncedAccounts(ctx, groups)
+                val merged = ConfigStore.applySyncedAccounts(
+                    ctx, groups, ConfigStore.CHANNEL_PROVIDER,
+                )
                 LogStore.append(
                     ctx,
-                    "[sync] 小星账户同步完成：${merged.syncCount} 个账户，" +
+                    "[sync] 小星账户同步完成（Provider 直连）：${merged.syncCount} 个账户，" +
                         "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）",
                 )
                 Bundle().apply { putInt("count", merged.syncCount) }

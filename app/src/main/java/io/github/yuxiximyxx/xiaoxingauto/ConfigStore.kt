@@ -63,6 +63,13 @@ data class Config(
     val syncCount: Int = 0,
     val syncStage: String = "",
     /**
+     * 最近一次同步成功是经哪个通道送回的（v1.0.14）：取值是
+     * [ConfigStore.CHANNEL_PROVIDER] / [ConfigStore.CHANNEL_BRIDGE] /
+     * [ConfigStore.CHANNEL_BROADCAST] 之一，设置页同步状态区
+     * 的「上次同步来源」小字读它；从未同步成功时为空。
+     */
+    val syncChannel: String = "",
+    /**
      * 最近一次同步尝试开始的时刻（v1.0.9）：探针在小星进程里
      * 每轮尝试开始时经 Provider 回报，设置页状态行据此区分
      * 「探针根本没跑起来」（=0，八成是作用域没勾小星或小星
@@ -246,6 +253,23 @@ object ConfigStore {
     const val ACTION_SYNC_FAIL = "io.github.yuxiximyxx.xiaoxingauto.SYNC_FAIL"
     const val KEY_SYNC_STAGE = "syncStage"
 
+    // v1.0.14：账户同步第三通道「前台活动桥」与它的回执。
+    // 真机实证：这台 MagicOS 上模块 App 不在前台/未运行时，
+    // Provider 解析（Unknown authority）与广播唤醒都被系统
+    // 层挡住——v1.0.13 的广播兜底显示「已投递」却石沉大海、
+    // 没有回执无从分辨。改走前台活动桥：探针在小星前台时
+    // 显式 startActivity 拉起模块的透明 SyncBridgeActivity
+    // 落盘，落盘后回发 ACTION_SYNC_ACK 显式广播（extra 里
+    // KEY_SYNC_TOKEN 对暗号），探针侧动态注册的接收器收到
+    // 才算真送达；超时未达才算失败、下一轮重试。
+    const val ACTION_SYNC_ACK = "io.github.yuxiximyxx.xiaoxingauto.SYNC_ACK"
+    const val KEY_SYNC_TOKEN = "syncToken"
+
+    /** 同步成功来源通道的显示名（落进 Config.syncChannel，设置页原样展示）。 */
+    const val CHANNEL_PROVIDER = "Provider 直连"
+    const val CHANNEL_BRIDGE = "活动桥"
+    const val CHANNEL_BROADCAST = "广播兜底"
+
     const val ACTION_MANUAL_SCAN = "io.github.yuxiximyxx.xiaoxingauto.MANUAL_SCAN"
     const val PERMISSION_CONFIG = "io.github.yuxiximyxx.xiaoxingauto.permission.CONFIG"
 
@@ -282,6 +306,7 @@ object ConfigStore {
         o.put("syncMillis", c.syncMillis)
         o.put("syncCount", c.syncCount)
         o.put("syncStage", c.syncStage)
+        o.put("syncChannel", c.syncChannel)
         o.put("syncAttemptMillis", c.syncAttemptMillis)
         o.put("categories", pairsToJson(c.categories))
         o.put("incomeCategories", pairsToJson(c.incomeCategories))
@@ -390,6 +415,7 @@ object ConfigStore {
                 syncMillis = o.optLong("syncMillis", 0),
                 syncCount = o.optInt("syncCount", 0),
                 syncStage = o.optString("syncStage", ""),
+                syncChannel = o.optString("syncChannel", ""),
                 syncAttemptMillis = o.optLong("syncAttemptMillis", 0),
                 categories = if (cats.isEmpty()) Config.DEFAULT_CATEGORIES else cats,
                 incomeCategories =
@@ -464,7 +490,11 @@ object ConfigStore {
      * 组随之去掉。默认账户若被合并挪走，按「微信钱包/支付
      * 宝优先、否则第一个账户」重新指认。
      */
-    fun applySyncedAccounts(context: Context, synced: List<AccountGroup>): Config {
+    fun applySyncedAccounts(
+        context: Context,
+        synced: List<AccountGroup>,
+        channel: String,
+    ): Config {
         val c = read(context)
         val syncedNames = synced.flatMap { it.accounts }.toSet()
         val manual = c.accountGroups
@@ -476,6 +506,7 @@ object ConfigStore {
             syncMillis = System.currentTimeMillis(),
             syncCount = syncedNames.size,
             syncStage = "",
+            syncChannel = channel,
         )
         val flat = merged.accounts
         if (merged.wechatAccount !in flat) {

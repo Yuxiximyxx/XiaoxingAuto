@@ -8,4 +8,16 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <!-- 账户同步前台活动桥（v1.0.14）：透明、无动画、不出
+         预览图——onCreate 落盘完立刻 finish，用户至多看到
+         一闪而过的透明层，不许出现可见页面停留。 -->
+    <style name="Theme.XiaoxingAuto.Bridge" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
