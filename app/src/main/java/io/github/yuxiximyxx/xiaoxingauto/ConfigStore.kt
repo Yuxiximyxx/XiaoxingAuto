@@ -235,6 +235,17 @@ object ConfigStore {
     const val PROVIDER_METHOD_VERIFY_RESULT = "verify_result"
     const val KEY_VERIFY_TIME = "verifyTime"
 
+    // v1.0.13：账户同步的广播兜底通道。模块 App 更新后处于
+    // stopped 状态、未被打开过时 Provider 对系统不可解析
+    // （ContentResolver.call 抛 Unknown authority，v1.0.11
+    // 真机铁证 stage=send），探针改用显式广播 +
+    // FLAG_INCLUDE_STOPPED_PACKAGES 投递给 SyncReceiver，
+    // 落盘路径与 Provider 通道完全一致。
+    const val ACTION_SYNC_ACCOUNTS = "io.github.yuxiximyxx.xiaoxingauto.SYNC_ACCOUNTS"
+    const val ACTION_SYNC_ATTEMPT = "io.github.yuxiximyxx.xiaoxingauto.SYNC_ATTEMPT"
+    const val ACTION_SYNC_FAIL = "io.github.yuxiximyxx.xiaoxingauto.SYNC_FAIL"
+    const val KEY_SYNC_STAGE = "syncStage"
+
     const val ACTION_MANUAL_SCAN = "io.github.yuxiximyxx.xiaoxingauto.MANUAL_SCAN"
     const val PERMISSION_CONFIG = "io.github.yuxiximyxx.xiaoxingauto.permission.CONFIG"
 

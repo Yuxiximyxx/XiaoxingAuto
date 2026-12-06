@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.12-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.13-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.12-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.13-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,18 +68,15 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.12
-          name: XiaoxingAuto 1.0.12 — 设置页视觉三修：导航条真沉浸 + 账户分组默认折叠 + 编辑钮统一
+          tag_name: v1.0.13
+          name: XiaoxingAuto 1.0.13 — 账户同步送回双通道：Provider 主通道 + 广播兜底（修 Unknown authority）
           body: |
-            ## 小星自动记账 1.0.12
+            ## 小星自动记账 1.0.13
 
-            只修设置页视觉（同步/记账/通知逻辑零改动），按 v1.0.10 设置页真机截图三报：
+            只修账户同步的送回环节（设置页视觉与记账/通知逻辑零改动）。v1.0.11 的 LSPosed 铁证日志已定性：探针在小星进程里存活、第 2 轮把 25 个真实账户全读到了（分组：现金 / 网络账户 / 储蓄卡 / 信用账户 / 借贷 / 虚拟账户 / 投资账户 / 储值卡），唯独最后送回模块时死在 stage=send —— `Unknown authority io.github.yuxiximyxx.xiaoxingauto.config`。manifest 声明与代码 authority 逐字一致、没写错；真因是模块 App 更新后处于 stopped 状态、还没被打开过时，系统解析不到它的 ContentProvider。
 
-            - **导航条真沉浸**：v1.0.10 把背景满铺同色后，底部手势条区域仍读作一条实色带。真因不是背景两色（窗口背景与页面背景同为 miuix surface，已核同色）——是 miuix Scaffold 给的 PaddingValues 默认含系统栏的底部 inset，旧代码把它整包压到 LazyColumn 上：列表的布局边界底边被顶在手势条之上，内容永远画不到手势条之下，那片区域只有静止的平背景；而且列表自己的 contentPadding 又叠了一份导航条 inset，等于让位了两次。本版：Scaffold 的 padding 只取顶边（顶栏让位不变），列表本体延伸到窗口底边、卡片能滚到手势条之下，底部 inset 只由 contentPadding 让位一次（导航 inset + 24dp，滚到底最后一项仍完整露出）。
-            - **账户分组默认折叠**：旧版所有分组全展开平铺，一大串压在页面里。本版每组默认收起，组头一行只显示组名 +「N 个账户」+ 展开箭头，点开才显示组内账户与编辑按钮（改名/删组/增删账户）；同步状态行与探针心跳行仍在折叠区之外、常驻可见。
-            - **编辑按钮统一**：改名/删组/删除（分类与商户记忆里的删除同规）统一走一个规格：高 40dp、宽 64dp 等宽、圆角 16dp 写死、同排间距 8dp，不再各用 miuix 默认尺寸被内容撑得参差；输入框旁的添加/保存/加分组按钮改与输入框同高对齐。
+            - **送回改双通道**：主通道仍是 ContentResolver → ConfigProvider；主通道失败（尤其 Unknown authority）时立刻改走兜底通道——向模块新增的 SyncReceiver 发显式广播，带 `FLAG_INCLUDE_STOPPED_PACKAGES`（专为投递给 stopped 应用），账户 payload 随广播送达，不再依赖用户先打开一次模块本体。
+            - **落盘与主通道完全一致**：SyncReceiver 收到后走同一个 ConfigStore 落盘路径，同步状态/时间与探针心跳一并更新，设置页无感知差异；心跳与失败环节的回报同样加了广播兜底。
+            - **取证不变**：哪个通道成功、失败原因，继续写 [探针铁证] 通道（XposedBridge.log）；多轮重试节奏不变，落盘幂等、重复送达无害。
 
-            作用域：微信、支付宝、小星记账（只读）。
-
-            ⚠️ 未真机验证：请验——①设置页滑到底：内容应能滚到手势条之下、不再有静止实色带，最后一项完整露出；②账户清单各分组默认收起、点组头展开/收起正常，同步状态行与心跳行一直在最上方；③展开任意分组：改名/删组/删除按钮等宽同高，输入框与添加按钮同高。
-          files: dist/*.apk
+            验证方法：装上本版后**不用先打开模块本体**，直接强停小星记账 → 重新打开小星 → 回模块设置页看账户清单，应已同步为小星里的真实账户（25 个）。

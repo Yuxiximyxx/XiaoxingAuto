@@ -63,6 +63,22 @@
             android:authorities="io.github.yuxiximyxx.xiaoxingauto.config"
             android:exported="true" />
 
+        <!-- 账户同步广播兜底落点（v1.0.13）：模块 App 处于
+             stopped 状态时 Provider 不可解析（Unknown
+             authority），小星进程探针改用显式广播 +
+             FLAG_INCLUDE_STOPPED_PACKAGES 投递到这里，落盘
+             与 Provider 通道完全一致。exported 与 Provider
+             同口径（同步数据只是账户名清单）。 -->
+        <receiver
+            android:name=".SyncReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.yuxiximyxx.xiaoxingauto.SYNC_ACCOUNTS" />
+                <action android:name="io.github.yuxiximyxx.xiaoxingauto.SYNC_ATTEMPT" />
+                <action android:name="io.github.yuxiximyxx.xiaoxingauto.SYNC_FAIL" />
+            </intent-filter>
+        </receiver>
+
         <!-- 诊断日志导出文件分享（v1.0.6）：只暴露 cacheDir/exports
              里的日志 .txt，不导出、靠 grantUriPermissions 临时授权。 -->
         <provider

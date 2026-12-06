@@ -2,7 +2,9 @@ package io.github.yuxiximyxx.xiaoxingauto
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import de.robv.android.xposed.XC_MethodHook
@@ -213,8 +215,47 @@ object XiaoxingAccountSync {
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_ATTEMPT, null, null)
         } catch (t: Throwable) {
             // 心跳发不出去不影响同步本身；但不许再全静默——
-            // 至少在 LSPosed 日志里留下异常原文，下次对账有据
-            log("探针心跳投递失败（Provider 暂时够不到）: $t")
+            // 至少在 LSPosed 日志里留下异常原文，下次对账有据；
+            // v1.0.13 起主通道不通立刻改走广播兜底通道补投。
+            log("探针心跳主通道投递失败: $t")
+            trace("探针心跳主通道失败：$t，改走广播兜底通道")
+            sendFallbackBroadcast(app, ConfigStore.ACTION_SYNC_ATTEMPT, null, "心跳")
+        }
+    }
+
+    /**
+     * v1.0.13 广播兜底通道：模块 App 更新后处于 stopped
+     * 状态、还没被打开过时，系统解析不到它的 ContentProvider
+     * ——ContentResolver.call 直接抛 Unknown authority
+     * （v1.0.11 真机铁证实证：25 个账户已读到，stage=send
+     * 死在这里）。显式广播 + [Intent.FLAG_INCLUDE_STOPPED_PACKAGES]
+     * 正是为投递给 stopped 应用设计的：组件名写死模块的
+     * SyncReceiver，不依赖 Provider 解析，接收器落盘路径与
+     * Provider 通道完全一致。广播是发后不管、没有回执，
+     * 投递成功只能算「已投递」；后续轮次主通道恢复后还会
+     * 再送一遍，落盘幂等、重复无害。
+     */
+    private fun sendFallbackBroadcast(
+        app: Application,
+        action: String,
+        extras: Bundle?,
+        describe: String,
+    ): Boolean {
+        return try {
+            val intent = Intent(action).apply {
+                component = ComponentName(
+                    "io.github.yuxiximyxx.xiaoxingauto",
+                    "io.github.yuxiximyxx.xiaoxingauto.SyncReceiver",
+                )
+                addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                if (extras != null) putExtras(extras)
+            }
+            app.sendBroadcast(intent)
+            trace("兜底通道已投递（$describe，广播发后不管、无回执）")
+            true
+        } catch (t: Throwable) {
+            trace("兜底通道投递失败（$describe）: $t")
+            false
         }
     }
 
@@ -600,21 +641,38 @@ object XiaoxingAccountSync {
     // ---------- 回送模块进程 ----------
 
     private fun sendAccounts(app: Application, pairs: List<Pair<String, String>>) {
+        val arr = JSONArray()
+        for ((group, name) in pairs) {
+            arr.put(JSONObject().put("group", group).put("name", name))
+        }
+        val json = arr.toString()
         try {
-            val arr = JSONArray()
-            for ((group, name) in pairs) {
-                arr.put(JSONObject().put("group", group).put("name", name))
-            }
             val extras = Bundle().apply {
-                putString(ConfigStore.KEY_SYNC_JSON, arr.toString())
+                putString(ConfigStore.KEY_SYNC_JSON, json)
             }
             val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_ACCOUNTS, null, extras)
             DiagLog.log(app, "sync", "账户同步已送回模块：${pairs.size} 个账户")
-            trace("同步结果：已送回模块，${pairs.size} 个账户")
+            trace("同步结果：已送回模块（主通道 Provider），${pairs.size} 个账户")
+            return
         } catch (t: Throwable) {
-            DiagLog.log(app, "sync", "账户同步送回失败（send 环节）: $t")
-            trace("同步结果：送回失败 stage=send：$t")
+            DiagLog.log(app, "sync", "账户同步主通道送回失败（send 环节）: $t")
+            trace("同步结果：主通道送回失败 stage=send：$t，改走广播兜底通道")
+        }
+        // v1.0.13：主通道失败（典型是模块 App 处于 stopped
+        // 状态、Provider 不可解析）立刻改走广播兜底通道，
+        // 不等下一轮；后续轮次主通道恢复也可再成功，落盘幂等。
+        val extras = Bundle().apply {
+            putString(ConfigStore.KEY_SYNC_JSON, json)
+        }
+        if (sendFallbackBroadcast(
+                app, ConfigStore.ACTION_SYNC_ACCOUNTS, extras, "账户清单 ${pairs.size} 个",
+            )
+        ) {
+            DiagLog.log(app, "sync", "账户同步已改走广播兜底通道送回：${pairs.size} 个账户")
+            trace("同步结果：已送回模块（兜底通道广播），${pairs.size} 个账户")
+        } else {
+            trace("同步结果：两个通道都送不回去 stage=send")
             sendFailure(app, "send")
         }
     }
@@ -623,9 +681,15 @@ object XiaoxingAccountSync {
         try {
             val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_FAIL, stage, null)
+            return
         } catch (t: Throwable) {
-            // 状态没报回去也无妨，诊断日志里有 stage
+            // 主通道不通就走广播兜底把失败环节也报回去；
+            // 再不行也无妨，诊断日志里有 stage
         }
+        val extras = Bundle().apply {
+            putString(ConfigStore.KEY_SYNC_STAGE, stage)
+        }
+        sendFallbackBroadcast(app, ConfigStore.ACTION_SYNC_FAIL, extras, "失败环节 $stage")
     }
 
     private fun log(msg: String) {
