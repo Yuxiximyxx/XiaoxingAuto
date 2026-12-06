@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.6-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.7-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.6-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.7-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,18 +68,22 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.6
-          name: XiaoxingAuto 1.0.6 — 诊断日志可导出文件
+          tag_name: v1.0.7
+          name: XiaoxingAuto 1.0.7 — 账单页解析定案：修列表页门控误杀
           body: |
-            ## 小星自动记账 1.0.6（第 7 次迭代）
+            ## 小星自动记账 1.0.7（第 8 次迭代）
 
-            只改诊断日志的导出方式，识别、解析、去重、确认窗、通知与其他设置和 1.0.5 完全一致。1.0.5 真机回传时卡在一步：日志太长，小乐输入法的剪贴板装不下，[page-miss] 那行粘不出来。
+            按 1.0.6 导出的真机日志原文定案，只改账单页解析（BillPageParser）与 H5 逐源顺序；取文链、扫描时点、去重、确认窗、通知通道、设置与日志导出一律未动。
 
-            - 设置页「诊断日志」新增「导出日志文件」：把 hook 侧双写落盘的完整诊断日志写成带时间戳的 .txt（xiaoxingauto-log-日期-时间.txt），拉起系统分享面板直接发文件；同时尽力另存一份到公共「下载」目录（MediaStore Downloads，minSdk 34 免存储权限，失败不报错、不影响分享）；
-            - 原「复制最近日志」保留但改为「复制最后 50 行」，剪贴板装得下的量，应急时用；
-            - 「清空日志」不变。
+            真机实证：一笔 Steam 账单页（Valve -33.00）的可见原文里，字段全齐（金额、支付时间、交易单号、商户全称都在），却被判成「疑似账单列表页（金额候选 11 个）」误杀——汇率行「1美元=6.706876人民币」和日期「2026年12月6日 17:13:41」被金额正则抠出一堆假候选，冲过了列表页阈值。
+
+            - 金额候选卫生：候选必须带两位小数、带货币标记（¥/￥/元/美元等）或带 +/- 符号，裸整数不再算；落在日期时间表达式或汇率表达式范围内的数字一律剔除，不进候选、不计数；
+            - 列表页门控重做：只数强候选（带符号或货币标记）——强候选 ≥4 个判列表页，有列表标记（筛选/本月支出等）且强候选 ≥3 个也判；页面只有一个带符号金额且有交易单号/订单号语义时强制按详情页处理，门控不得拦下；
+            - 主金额优先取带符号候选；商户提取补强：主金额前方/上方的标题优先（如 Valve），「商户全称」的值（如 Valve Corporation）作正式名兜底，商品名（如 Steampowered.com）不当商户；
+            - H5 逐源顺序改可见优先：inner → frames → text（1.0.5 的按长度降序作废——最长的 text 是 JS 包垃圾，可见的 inner 才是真账单）。
+            - 解析器已拿真机日志原文离线自测通过：支出 33.00、商户 Valve、时间 2026-12-06 17:13:41；普通人民币账单不回归、真列表页仍被拦下。
 
             作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。装后请强停微信再验。
 
-            ⚠️ 未真机验证：请打开微信里那笔 tenpay 旧账单、在账单页停 20 秒，然后到设置页点「导出日志文件」把日志文件发回来——[page-miss] 里的原文摘录与失败细节（金额候选、语义命中、被哪条门控拦下）是下一版定案解析规则的关键证据。
+            ⚠️ 未真机验证：请打开微信里同一笔 Steam 账单页，应弹确认窗（支出 ¥33.00、商户 Valve、时间 17:13:41）；再顺手验一笔普通人民币账单不回归。若仍未命中，把诊断日志文件发回来。
           files: dist/*.apk

@@ -164,17 +164,18 @@ object PageCapture {
         val htmlLen: Int,
     ) {
         /**
-         * 非空正文源清单（来源名, 正文），按长度从大到小排。
-         * v1.0.5 起逐源试解析：v1.0.4 按 inner → text →
-         * frames 取第一个非空，结果 inner 几个字就被选走、
-         * 账单主体所在的 text 没机会进解析器。
+         * 非空正文源清单（来源名, 正文），固定按可见优先排：
+         * inner → frames → text，逐源试解析、任一命中即停。
+         * v1.0.5 曾按长度从大到小排，结果最长的 text 是 JS 包
+         * 垃圾（脚本里什么关键词都有、假金额候选几百个），
+         * v1.0.7 改回可见优先：inner 才是用户真正看到的那张
+         * 账单，text 只作兜底。
          */
         fun sources(): List<Pair<String, String>> =
-            listOf("inner" to inner, "text" to text, "frames" to frames)
+            listOf("inner" to inner, "frames" to frames, "text" to text)
                 .filter { it.second.isNotBlank() }
-                .sortedByDescending { it.second.length }
 
-        /** 诊断摘要一行：readyState、最长正文源、各字段长度、frame 数、htmlLen。 */
+        /** 诊断摘要一行：readyState、首选正文源、各字段长度、frame 数、htmlLen。 */
         fun summary(): String =
             "readyState=$readyState 正文来源=${sources().firstOrNull()?.first ?: "无"} " +
                 "inner=${inner.length} text=${text.length} frames=${frames.length} " +
@@ -232,8 +233,8 @@ object PageCapture {
         var lastJsInfo: String = "没找到 WebView"
 
         /**
-         * 最近一次「取到正文但逐源解析均未命中」时最长源的
-         * 原文（v1.0.5）：未命中日志拿它打前 600 字摘录，
+         * 最近一次「取到正文但逐源解析均未命中」时首选源
+         * （inner）的原文：未命中日志拿它打前 600 字摘录，
          * 下一轮直接照原文看金额长什么样。
          */
         var lastSourceExcerpt: String = ""
@@ -595,10 +596,9 @@ object PageCapture {
                     return@evalJsText
                 }
                 state.evalChainActive = false
-                // v1.0.5：逐源试解析——inner/text/frames 按长度
-                // 从大到小逐个喂解析器，任一源命中即停。
-                // v1.0.4 只取第一个非空源，inner 几个字就定稿，
-                // 账单主体所在的 text 根本没进解析器。
+                // 逐源试解析——inner/frames/text 按可见优先
+                // 逐个喂解析器，任一源命中即停（顺序口径见
+                // JsPayload.sources 的注释）。
                 val failNotes = ArrayList<String>()
                 var hitBill: ParsedBill? = null
                 var hitSource = ""
@@ -629,10 +629,10 @@ object PageCapture {
                     )
                     onHit(activity, source, state, hitBill)
                 } else {
-                    // 三个源都未命中：最长源原文存下，未命中日志
-                    // 打它的前 600 字摘录 + 逐源失败细节（金额
-                    // 候选、语义命中、被哪条门控拦下），下一轮
-                    // 直接照原文定案。
+                    // 三个源都未命中：首选源（inner）原文存下，
+                    // 未命中日志打它的前 600 字摘录 + 逐源失败
+                    // 细节（金额候选、语义命中、被哪条门控拦
+                    // 下），下一轮直接照原文定案。
                     val detail = failNotes.joinToString("；")
                     state.lastSourceExcerpt = sources.first().second
                     state.lastJsInfo = "JS 取到正文但逐源解析均未命中：$detail（$jsDesc）"

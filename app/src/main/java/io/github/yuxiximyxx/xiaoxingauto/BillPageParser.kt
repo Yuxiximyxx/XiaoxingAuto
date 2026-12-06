@@ -15,30 +15,39 @@ data class ParsedBill(
 )
 
 /**
- * 账单页/支付成功页文本解析（v1.0.1 新增通道）：
+ * 账单页/支付成功页文本解析（v1.0.1 新增通道，v1.0.7 按真机
+ * 原文定案重修金额与门控）：
  *
- * 输入是进程内遍历 View 树收集的全部 TextView 文本（含字号）。
+ * 输入是进程内遍历 View 树收集的全部 TextView 文本（含字号），
+ * 或 H5 页 JS 取回的正文（按行拆成 TextItem、字号 0）。
  * 判定为账单页要同时满足：有金额 + 有账单语义关键词。提取：
- * - 金额：带符号（+/-）或 ¥ 的候选里取字号最大的那个——账单页
- *   的主金额总是最大的字；方向优先看金额符号，其次看
- *   付款/收款类关键词，都没有默认支出；
- * - 商户：先按「收款方/商户/付款给…」等标签找同行或下一行
- *   文本，再看金额控件前后相邻的标题文本，最后用通知识别的
- *   句式正则兜底；
- * - 时间：先按「支付时间/交易时间…」标签邻近找，再全文找第
- *   一个完整日期时间（yyyy-MM-dd HH:mm:ss 等格式），解析成
- *   毫秒传给 Scheme；提不到返回 null（确认窗用当前时间）。
+ * - 金额（v1.0.7 卫生规则）：候选必须带两位小数、或带货币
+ *   标记（¥/￥/元/美元等）、或带 +/- 符号，裸整数不算；落在
+ *   日期时间表达式或汇率表达式（「1美元=6.706876人民币」）
+ *   范围内的数字一律剔除——v1.0.6 真机实证：一笔 Steam 账单
+ *   页里日期与汇率被抠出 11 个假候选、把真账单误杀成列表页。
+ *   主金额优先取带符号候选（账单主金额必带 +/-），其次强
+ *   候选，同池内取字号最大者；
+ * - 商户：主金额同一控件里金额前方的标题 → 金额上方相邻
+ *   控件 → 标签找值 → 「商户全称」（整行标签与句中标签都
+ *   认，值取到下一个栏目名之前）→ 金额下方相邻控件 →
+ *   句式兜底。商品名（如 Steampowered.com）不当商户；
+ * - 时间：先按「支付时间/交易时间…」标签邻近找，再全文找
+ *   第一个完整日期时间，解析成毫秒传给 Scheme；提不到
+ *   返回 null（确认窗用当前时间）。
  *
- * 退款账单与账单列表页明确排除（与通知通道的既定口径一致：
- * 退款不自动记；列表页不是单笔账）。
+ * 退款账单明确排除。账单列表页门控（v1.0.7 重做）：只数
+ * 强候选（带符号或货币标记）——强候选 ≥4 个判列表页；
+ * 有列表标记（筛选/本月支出等）且强候选 ≥3 个也判；页面
+ * 只有一个带符号金额且有交易单号/订单号语义时强制按详情
+ * 页处理，列表门控不得拦下。
  */
 object BillPageParser {
 
     /**
      * 解析结果。[detail] 是失败诊断细节（v1.0.5 加）：找到的
      * 金额候选列表（值+原文片段）、账单语义关键词命中情况、
-     * 被哪条门控拦下——未命中时随 [page-miss] 日志打出，是
-     * 下一轮定案的关键证据。
+     * 被哪条门控拦下——未命中时随 [page-miss] 日志打出。
      */
     data class Outcome(val bill: ParsedBill?, val reason: String, val detail: String = "")
 
@@ -48,78 +57,140 @@ object BillPageParser {
         "账单详情", "交易详情", "交易成功", "支付成功", "付款成功",
         "收款成功", "交易创建", "商品说明", "付款给", "转账给",
     )
-    private val LIST_MARKERS = listOf("筛选", "本月支出", "本月收入", "全部账单", "账单统计", "收支统计")
+    private val LIST_MARKERS = listOf(
+        "筛选", "本月支出", "本月收入", "全部账单", "账单统计", "收支统计", "账单月份",
+    )
     private val REFUND_MARKERS = listOf("退款成功", "已全额退款", "退款完成", "已退款到账")
 
+    // 商户标签：「商户全称」走 extractFullNameMerchant 专用逻辑；
+    // 「商品/商品名称」是商品名、不是商户，刻意不进标签表。
     private val EXPENSE_MERCHANT_LABELS = listOf(
         "收款方", "商户名称", "商户", "付款给", "收款人", "转账给",
-        "交易对象", "对方", "门店名称", "门店", "商品名称", "商品",
+        "交易对象", "对方", "门店名称", "门店",
     )
     private val INCOME_MERCHANT_LABELS = listOf(
         "付款方", "转账人", "交易对象", "对方", "来源", "收款方",
+    )
+    private const val FULL_NAME_LABEL = "商户全称"
+    /** 「商户」标签后紧跟这些后缀时，命中的其实是更长的标签（如商户全称），跳过。 */
+    private val LABEL_SUFFIXES = setOf("全称", "单号", "名称")
+    /** 「商户全称」句中取值时，值到下一个栏目名之前为止。 */
+    private val FULL_NAME_BOUNDARIES = listOf(
+        "收单机构", "支付方式", "付款方式", "交易单号", "商户单号",
+        "订单号", "支付时间", "交易时间", "创建时间", "当前状态",
+        "账单服务", "商品",
     )
     private val TIME_LABELS = listOf(
         "支付时间", "交易时间", "付款时间", "创建时间", "转账时间",
         "收款时间", "完成时间", "到账时间",
     )
 
-    /** 不是商户名的词：标签、状态、按钮文案，商户候选命中即弃。 */
+    /** 不是商户名的词：标签、状态、按钮文案、渠道名，商户候选命中即弃。 */
     private val NOT_MERCHANT = setOf(
         "支付成功", "付款成功", "交易成功", "收款成功", "当前状态",
         "交易状态", "支付方式", "付款方式", "交易单号", "商户单号",
         "订单号", "完成", "返回", "申请退款", "开发票", "查看账单",
         "交易详情", "账单详情", "金额", "支出", "收入", "备注",
         "全部", "更多", "详情", "删除账单", "对此账单有疑问",
+        "应付", "实付", "合计", "总计", "应付金额", "实付金额",
+        "微信支付", "支付宝支付", "财付通", "全称",
     )
 
     private val AMOUNT_TOKEN = Regex("""([+-])?\s*[¥￥]?\s*(\d[\d,]*\.\d{2}|\d[\d,]*)\s*元?""")
+    private val CURRENCY_WORDS = listOf("美元", "人民币", "欧元", "英镑", "日元", "港币", "韩元")
     private val DATETIME_PATTERNS = listOf(
         Regex("""(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"""),
         Regex("""(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})(?::(\d{2}))?"""),
     )
     private val DATETIME_NO_YEAR = Regex("""(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})""")
+    /** 只有日期、没有时刻的表达式：只用来圈定金额排除范围，不参与时间提取。 */
+    private val DATE_ONLY_PATTERNS = listOf(
+        Regex("""\d{4}年\d{1,2}月\d{1,2}日"""),
+        Regex("""\d{4}[-/]\d{1,2}[-/]\d{1,2}"""),
+    )
+    /** 汇率等式，如「1美元=6.706876人民币」：整段圈为金额排除范围。 */
+    private val RATE_EQ_PATTERN = Regex(
+        """\d+(?:\.\d+)?\s*(?:美元|欧元|英镑|日元|港币|韩元|人民币|元)?\s*=\s*\d+(?:\.\d+)?\s*(?:美元|欧元|英镑|日元|港币|韩元|人民币|元)?""",
+    )
 
     private data class AmountCandidate(
         val value: Double,
         val sign: String?,
-        val hasSymbol: Boolean,
+        val currency: Boolean,
         val sizePx: Float,
         val itemIndex: Int,
-    )
+        val matchStart: Int,
+    ) {
+        /** 强候选：带符号或货币标记——列表页门控只数它。 */
+        val strong: Boolean get() = sign != null || currency
+    }
+
+    /** 数字落在这些范围内不算金额：日期时间表达式、汇率表达式、「汇率」之后的说明段。 */
+    private fun exclusionRanges(t: String): List<IntRange> {
+        val ranges = ArrayList<IntRange>()
+        for (p in DATETIME_PATTERNS) for (m in p.findAll(t)) ranges.add(m.range)
+        for (m in DATETIME_NO_YEAR.findAll(t)) ranges.add(m.range)
+        for (p in DATE_ONLY_PATTERNS) for (m in p.findAll(t)) ranges.add(m.range)
+        for (m in RATE_EQ_PATTERN.findAll(t)) ranges.add(m.range)
+        var idx = t.indexOf("汇率")
+        while (idx >= 0) {
+            ranges.add(idx until minOf(t.length, idx + 48))
+            idx = t.indexOf("汇率", idx + 2)
+        }
+        return ranges
+    }
 
     fun parse(items: List<TextItem>): Outcome {
         val lines = items.map { it.text.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return Outcome(null, "页面无文本", "文本行 0 条")
         val joined = lines.joinToString(" ")
 
-        // 金额候选（带下标与字号，供主金额挑选与商户邻近定位）
+        // 金额候选（带下标、字号与匹配位置，供主金额挑选与
+        // 商户邻近定位；先过 v1.0.7 卫生规则再入列）
         val candidates = ArrayList<AmountCandidate>()
         items.forEachIndexed { idx, item ->
-            val t = item.text.trim()
+            val t = item.text
             if (t.isBlank()) return@forEachIndexed
+            val excl = exclusionRanges(t)
             for (m in AMOUNT_TOKEN.findAll(t)) {
-                val v = m.groupValues[2].replace(",", "").toDoubleOrNull() ?: continue
+                if (excl.any { m.range.first <= it.last && it.first <= m.range.last }) continue
+                val numStr = m.groupValues[2]
+                val v = numStr.replace(",", "").toDoubleOrNull() ?: continue
                 if (v <= 0.0 || v > 1_000_000.0) continue
+                val sign = m.groupValues[1].ifBlank { null }
+                val decimal2 = numStr.contains('.')
+                val tail = if (m.range.last + 1 < t.length) {
+                    t.substring(m.range.last + 1, minOf(t.length, m.range.last + 3))
+                } else {
+                    ""
+                }
+                val currency = m.value.contains('¥') || m.value.contains('￥') ||
+                    m.value.contains('元') || CURRENCY_WORDS.any { tail.startsWith(it) }
+                // 卫生规则：带两位小数、带货币标记、带符号，
+                // 三者居一才算候选，裸整数不算
+                if (!decimal2 && !currency && sign == null) continue
                 candidates.add(
                     AmountCandidate(
                         value = v,
-                        sign = m.groupValues[1].ifBlank { null },
-                        hasSymbol = t.contains('¥') || t.contains('￥') || m.groupValues[1].isNotBlank(),
+                        sign = sign,
+                        currency = currency,
                         sizePx = item.sizePx,
                         itemIndex = idx,
+                        matchStart = m.range.first,
                     ),
                 )
             }
         }
 
-        // 失败诊断细节（v1.0.5）：金额候选长什么样、语义关键词
-        // 命中了哪些——未命中时随日志打出，下一轮照此定案。
+        // 失败诊断细节：金额候选长什么样、语义关键词命中了
+        // 哪些——未命中时随日志打出。
         val semHits = SEMANTIC_KEYWORDS.filter { joined.contains(it) }
         val semDesc = if (semHits.isEmpty()) {
             "语义关键词命中：无"
         } else {
             "语义关键词命中：${semHits.joinToString("/")}"
         }
+        val strongCount = candidates.count { it.strong }
         val candDesc = if (candidates.isEmpty()) {
             "金额候选：无"
         } else {
@@ -128,26 +199,44 @@ object BillPageParser {
                 "${c.value}←「$snippet」"
             }
             val more = if (candidates.size > 8) "…共 ${candidates.size} 个" else ""
-            "金额候选 ${candidates.size} 个：$shown$more"
+            "金额候选 ${candidates.size} 个（强 $strongCount 个）：$shown$more"
         }
         val detail = "$semDesc；$candDesc"
 
         if (REFUND_MARKERS.any { joined.contains(it) }) {
             return Outcome(null, "退款账单，按既定口径不自动记", "被门控[退款页]拦下；$detail")
         }
-        if (candidates.size >= 6 && LIST_MARKERS.any { joined.contains(it) }) {
-            return Outcome(null, "疑似账单列表页（金额候选 ${candidates.size} 个），跳过", "被门控[列表页]拦下；$detail")
+        // 列表页门控（v1.0.7）：只数强候选；只有一个带符号
+        // 金额且有交易单号/订单号语义的页面是详情页，强制放行
+        val signedCount = candidates.count { it.sign != null }
+        val hasOrderSemantic = joined.contains("交易单号") || joined.contains("订单号")
+        val forceDetail = signedCount == 1 && hasOrderSemantic
+        val listMarkerHit = LIST_MARKERS.any { joined.contains(it) }
+        if (!forceDetail && (strongCount >= 4 || (listMarkerHit && strongCount >= 3))) {
+            return Outcome(
+                null,
+                "疑似账单列表页（强金额候选 $strongCount 个），跳过",
+                "被门控[列表页]拦下；$detail",
+            )
         }
         if (semHits.isEmpty()) {
             return Outcome(null, "缺账单语义关键词", "被门控[无语义]拦下；$detail")
         }
         if (candidates.isEmpty()) return Outcome(null, "没找到金额", "被门控[无金额]拦下；$detail")
 
-        // 主金额：带符号/¥ 的候选里取字号最大者；都没有才看全部候选
-        val signed = candidates.filter { it.hasSymbol }
-        val pool = if (signed.isNotEmpty()) signed else candidates
-        val main = pool.maxWithOrNull(
-            compareBy<AmountCandidate> { it.sizePx }.thenBy { -it.itemIndex },
+        // 主金额：带符号候选优先（账单主金额必带 +/-），其次
+        // 强候选，再次全部候选；同池内取字号最大、位置最靠前者
+        val signedPool = candidates.filter { it.sign != null }
+        val strongPool = candidates.filter { it.strong }
+        val pool = when {
+            signedPool.isNotEmpty() -> signedPool
+            strongPool.isNotEmpty() -> strongPool
+            else -> candidates
+        }
+        val main = pool.minWithOrNull(
+            compareByDescending<AmountCandidate> { it.sizePx }
+                .thenBy { it.itemIndex }
+                .thenBy { it.matchStart },
         ) ?: return Outcome(null, "没找到金额")
 
         val income = when (main.sign) {
@@ -162,7 +251,7 @@ object BillPageParser {
             }
         }
 
-        val merchant = extractMerchant(lines, items, main.itemIndex, income)
+        val merchant = extractMerchant(lines, items, main, income)
         val time = extractTime(lines, joined)
         return Outcome(
             ParsedBill(
@@ -181,9 +270,27 @@ object BillPageParser {
     private fun extractMerchant(
         lines: List<String>,
         items: List<TextItem>,
-        amountIndex: Int,
+        main: AmountCandidate,
         income: Boolean,
     ): String {
+        // 1) 主金额同一控件里、金额前方的标题文本（H5 账单页
+        //    常把商户名与金额挤在同一段里，如「Valve  -33.00」）
+        val rawAmountText = items.getOrNull(main.itemIndex)?.text.orEmpty()
+        if (main.matchStart > 0 && main.matchStart <= rawAmountText.length) {
+            var prefix = rawAmountText.substring(0, main.matchStart).trim()
+                .trimEnd('-', '+', '¥', '￥', '：', ':', '>', ' ')
+            if (prefix.length > 32) {
+                prefix = prefix.split(Regex("""\s+""")).lastOrNull().orEmpty()
+            }
+            if (isPlausibleMerchant(prefix)) return cleanMerchant(prefix)
+        }
+        // 2) 金额上方相邻控件的标题文本（原生账单页/支付成功页
+        //    常把商户名大字放在金额上方）
+        for (idx in listOf(main.itemIndex - 1, main.itemIndex - 2)) {
+            val t = items.getOrNull(idx)?.text?.trim().orEmpty()
+            if (t.isNotBlank() && isPlausibleMerchant(t)) return cleanMerchant(t)
+        }
+        // 3) 标签找值（同行剩余或下一行）
         val labels = if (income) INCOME_MERCHANT_LABELS else EXPENSE_MERCHANT_LABELS
         labelSearch@ for (label in labels) {
             for (i in lines.indices) {
@@ -196,19 +303,54 @@ object BillPageParser {
                 if (line.startsWith(label)) {
                     val rest = line.substring(label.length)
                         .trim().trimStart('：', ':', ' ').trim()
+                    // 「商户」后紧跟 全称/单号/名称 时命中的是更
+                    // 长的标签本身，不是商户值，跳过这一行
+                    if (rest in LABEL_SUFFIXES) continue
                     if (rest.isNotBlank() && isPlausibleMerchant(rest)) return cleanMerchant(rest)
                     continue@labelSearch
                 }
             }
         }
-        // 金额控件相邻的标题文本（支付成功页常把商户名大字放在金额上方）
-        for (idx in listOf(amountIndex - 1, amountIndex - 2, amountIndex + 1)) {
-            val t = items.getOrNull(idx)?.text?.trim().orEmpty()
-            if (t.isNotBlank() && isPlausibleMerchant(t)) return cleanMerchant(t)
+        // 4) 商户全称（商户的正式名，如 Valve Corporation）
+        if (!income) {
+            extractFullNameMerchant(lines, lines.joinToString(" "))?.let { return it }
         }
-        // 句式兜底（与通知识别同一套）
+        // 5) 金额下方相邻控件
+        val below = items.getOrNull(main.itemIndex + 1)?.text?.trim().orEmpty()
+        if (below.isNotBlank() && isPlausibleMerchant(below)) return cleanMerchant(below)
+        // 6) 句式兜底（与通知识别同一套）
         PayParser.merchantIn(lines.joinToString(" "), income)?.let { return it }
         return "未知商户"
+    }
+
+    /** 「商户全称」取值：整行标签看下一行、同行标签取剩余、H5 句中标签取到下一个栏目名之前。 */
+    private fun extractFullNameMerchant(lines: List<String>, joined: String): String? {
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line == FULL_NAME_LABEL || line == "$FULL_NAME_LABEL：" || line == "$FULL_NAME_LABEL:") {
+                val next = lines.getOrNull(i + 1)
+                if (next != null && isPlausibleMerchant(next)) return cleanMerchant(next)
+                continue
+            }
+            if (line.startsWith(FULL_NAME_LABEL)) {
+                val rest = line.substring(FULL_NAME_LABEL.length)
+                    .trim().trimStart('：', ':', ' ').trim()
+                if (rest.isNotBlank() && isPlausibleMerchant(rest)) return cleanMerchant(rest)
+            }
+        }
+        val idx = joined.indexOf(FULL_NAME_LABEL)
+        if (idx >= 0) {
+            var rest = joined.substring(idx + FULL_NAME_LABEL.length)
+                .trimStart('：', ':', ' ')
+            var cut = rest.length
+            for (b in FULL_NAME_BOUNDARIES) {
+                val bi = rest.indexOf(b)
+                if (bi in 1 until cut) cut = bi
+            }
+            rest = rest.substring(0, cut).trim()
+            if (rest.isNotBlank() && isPlausibleMerchant(rest)) return cleanMerchant(rest)
+        }
+        return null
     }
 
     private fun isPlausibleMerchant(s: String): Boolean {
