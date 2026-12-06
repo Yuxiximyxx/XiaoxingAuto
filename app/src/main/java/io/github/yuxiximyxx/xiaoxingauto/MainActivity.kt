@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
@@ -547,7 +548,8 @@ private fun DiagLogSection() {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = "记录识别命中/未命中的页面类名与原文摘录（共 $lineCount 行）。" +
-                    "哪个页面没弹、或金额商户抠错了，把日志复制出来发给开发者对着修规则。",
+                    "哪个页面没弹、或金额商户抠错了，导出日志文件发给开发者对着修规则；" +
+                    "日志太长剪贴板装不下，优先用导出文件，别用复制。",
                 fontSize = 14.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
@@ -555,19 +557,37 @@ private fun DiagLogSection() {
             Row {
                 Button(
                     onClick = {
-                        val (count, text) = LogStore.readRecent(context)
-                        lineCount = count
-                        if (text.isBlank()) {
+                        val full = LogStore.readAll(context)
+                        lineCount = LogStore.readRecent(context).first
+                        if (full.isBlank()) {
                             Toast.makeText(context, "还没有日志：先去微信/支付宝里付一笔或打开一张账单页", Toast.LENGTH_LONG).show()
                         } else {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("XiaoxingAuto 日志", text))
-                            Toast.makeText(context, "已复制最近日志（共 $count 行）", Toast.LENGTH_SHORT).show()
+                            val name = LogExport.newFileName()
+                            val shareFile = LogExport.writeShareCopy(context, name, full)
+                            if (shareFile == null) {
+                                Toast.makeText(context, "导出失败：日志文件写不出来", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val alsoInDownloads = LogExport.saveToDownloads(context, name, full)
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    shareFile,
+                                )
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, name)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(send, "导出诊断日志"))
+                                if (alsoInDownloads) {
+                                    Toast.makeText(context, "已另存一份到「下载」目录", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f),
-                ) { Text(text = "复制最近日志") }
+                ) { Text(text = "导出日志文件") }
                 Spacer(modifier = Modifier.width(10.dp))
                 TextButton(
                     text = "清空",
@@ -578,6 +598,23 @@ private fun DiagLogSection() {
                     },
                 )
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(
+                text = "复制最后 50 行",
+                onClick = {
+                    val (count, text) = LogStore.readLastLines(context, 50)
+                    lineCount = count
+                    if (text.isBlank()) {
+                        Toast.makeText(context, "还没有日志：先去微信/支付宝里付一笔或打开一张账单页", Toast.LENGTH_LONG).show()
+                    } else {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                            as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("XiaoxingAuto 日志", text))
+                        val copied = text.split('\n').size
+                        Toast.makeText(context, "已复制最后 $copied 行（共 $count 行）", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
         }
     }
 }

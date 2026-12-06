@@ -52,6 +52,18 @@
             android:authorities="io.github.yuxiximyxx.xiaoxingauto.config"
             android:exported="true" />
 
+        <!-- 诊断日志导出文件分享（v1.0.6）：只暴露 cacheDir/exports
+             里的日志 .txt，不导出、靠 grantUriPermissions 临时授权。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="io.github.yuxiximyxx.xiaoxingauto.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Xposed Module 声明（传统 API）。作用域只有微信与
              支付宝两个支付 App（外加本应用，LSPosed 惯例）；
              小星记账不在作用域内——入账只走它的官方

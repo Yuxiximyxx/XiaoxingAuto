@@ -50,6 +50,32 @@ object LogStore {
         }
     }
 
+    /** 落盘日志全文（导出日志文件用）：与设置页读的是同一份 diag.log，不做行数截断。 */
+    fun readAll(context: Context): String {
+        synchronized(lock) {
+            return try {
+                val f = file(context)
+                if (f.exists()) f.readText() else ""
+            } catch (t: Throwable) {
+                ""
+            }
+        }
+    }
+
+    /** 最后 [n] 行（复制用，剪贴板装得下的量）：返回 (总行数 to 文本)。 */
+    fun readLastLines(context: Context, n: Int): Pair<Int, String> {
+        synchronized(lock) {
+            return try {
+                val f = file(context)
+                if (!f.exists()) return 0 to ""
+                val lines = f.readLines()
+                lines.size to lines.takeLast(n).joinToString("\n")
+            } catch (t: Throwable) {
+                0 to ""
+            }
+        }
+    }
+
     /** 最近 [MAX_READ_LINES] 行（含行数统计），设置页复制/展示用。 */
     fun readRecent(context: Context): Pair<Int, String> {
         synchronized(lock) {
