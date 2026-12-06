@@ -61,7 +61,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="微信/支付宝付款后识别金额与商户，弹确认窗选好分类账户，一键经小星记账官方 URL Scheme 入账。" />
+            android:value="微信/支付宝付款通知或打开账单详情页时识别金额与商户，弹确认窗选好分类账户，一键经小星记账官方 URL Scheme 入账。" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />

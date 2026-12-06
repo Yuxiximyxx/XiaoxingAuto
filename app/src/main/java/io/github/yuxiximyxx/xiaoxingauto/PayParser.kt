@@ -81,6 +81,15 @@ object PayParser {
         )
     }
 
+    /** 供账单页解析器复用：在任意文本里按通知同一套正则抠金额。 */
+    fun amountIn(text: String): Double? = extractAmount(text)
+
+    /** 供账单页解析器复用：在任意文本里按句式正则抠商户/对方。 */
+    fun merchantIn(text: String, income: Boolean): String? {
+        val patterns = if (income) INCOME_MERCHANT_PATTERNS else MERCHANT_PATTERNS
+        return extractMerchant(patterns, text)
+    }
+
     private fun extractAmount(hay: String): Double? {
         for (p in AMOUNT_PATTERNS) {
             val m = p.find(hay) ?: continue

@@ -12,8 +12,13 @@ import android.os.Bundle
  * 源是设置页写的镜像偏好，本 Provider 在本应用进程内读同一
  * 份、序列化后供出——页面显示什么，hook 就读到什么。
  *
- * 只读：除 call("get") 外不提供任何读写方法。商户记忆与去重
- * 都发生在确认窗（本应用进程）里，不需要跨进程写。
+ * 对外只开两个 call 方法：
+ * - call("get")：读配置（见上）；
+ * - call("log")：hook 侧把诊断日志行（arg）送回来落盘到
+ *   [LogStore]，供设置页「复制最近日志」回传。只收文本、
+ *   只追加日志文件，不碰配置与账目数据。
+ * 商户记忆与去重都发生在确认窗（本应用进程）里，不需要
+ * 跨进程写。
  */
 class ConfigProvider : ContentProvider() {
 
@@ -27,6 +32,10 @@ class ConfigProvider : ContentProvider() {
                     ConfigStore.PROVIDER_EXTRA_CONFIG,
                     ConfigStore.toJson(ConfigStore.read(ctx)),
                 )
+            }
+            ConfigStore.PROVIDER_METHOD_LOG -> {
+                if (!arg.isNullOrBlank()) LogStore.append(ctx, arg)
+                null
             }
             else -> null
         }

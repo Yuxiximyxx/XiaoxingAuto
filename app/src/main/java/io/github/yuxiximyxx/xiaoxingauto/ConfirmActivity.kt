@@ -1,7 +1,6 @@
 package io.github.yuxiximyxx.xiaoxingauto
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -58,15 +57,24 @@ import java.util.Locale
  *
  * 字段：金额（可改）、类型（支出/收入）、大类/小类（设置里的
  * 常用分类清单单选，商户记忆命中时预选上次分类）、账户（按
- * 来源预选，可改选）、备注（预填商户名）、时间（提交时刻）。
- * 点「记账」组装 xxjz://api/create 拉起小星入账，并记住这个
- * 商户这次选的分类；点取消不记。
+ * 来源预选，可改选）、备注（预填商户名）、时间（通知通道是
+ * 触发时刻，账单页通道是账单上的交易时间，入账时原样传给
+ * 小星）。点「记账」组装 xxjz://api/create 拉起小星入账，
+ * 并记住这个商户这次选的分类；点取消不记。
  *
- * 落盘去重：窗口真正展示时在 prefs 里记一笔 key+时间，同一
- * 笔（类型+金额+商户）120 秒内再次被拉起直接关闭——兜支付
- * App 进程重启后重发通知、hook 进程内去重失效的情形。
+ * 落盘去重走 [DedupStore]（通知/账单页两通道共用）：同一笔
+ * 已记账 24 小时内不再弹、取消后 1 小时内不再弹、窗口展示
+ * 中 120 秒内不重复拉起。
  */
 class ConfirmActivity : ComponentActivity() {
+
+    // 本次展示对应的去重条目（onDestroy 时未提交则记 cancelled）
+    private var dedupType: String = ""
+    private var dedupAmount: Double = 0.0
+    private var dedupMerchant: String = ""
+    private var dedupBillTime: Long = 0L
+    private var countedAsShown = false
+    private var submitted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,22 +83,33 @@ class ConfirmActivity : ComponentActivity() {
         val type0 = intent.getStringExtra(EXTRA_TYPE) ?: "支出"
         val amount0 = intent.getDoubleExtra(EXTRA_AMOUNT, 0.0)
         val merchant = intent.getStringExtra(EXTRA_MERCHANT) ?: ""
+        val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: CHANNEL_NOTIFY
+        val timeExtra = intent.getLongExtra(EXTRA_TIME, 0L)
+        val billTime = if (timeExtra > 0L) timeExtra else System.currentTimeMillis()
         if (amount0 <= 0.0) {
             finish()
             return
         }
 
-        // 落盘去重（进程内去重之外的一层）
-        val dedupKey = "$type0|$amount0|$merchant"
-        val prefs = getSharedPreferences(DEDUP_PREFS, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        if (prefs.getString(DEDUP_KEY, null) == dedupKey &&
-            now - prefs.getLong(DEDUP_TIME, 0L) < DEDUP_WINDOW_MS
-        ) {
+        // 落盘去重（hook 进程内去重之外的权威一层）
+        val suppress = DedupStore.suppressReason(
+            this, type0, amount0, merchant, billTime,
+            pageChannel = channel == CHANNEL_PAGE,
+        )
+        if (suppress != null) {
+            LogStore.append(
+                this,
+                "[confirm] 抑制弹窗：$suppress（$type0 ¥$amount0 $merchant，通道 $channel）",
+            )
             finish()
             return
         }
-        prefs.edit().putString(DEDUP_KEY, dedupKey).putLong(DEDUP_TIME, now).apply()
+        DedupStore.markShown(this, type0, amount0, merchant, billTime)
+        dedupType = type0
+        dedupAmount = amount0
+        dedupMerchant = merchant
+        dedupBillTime = billTime
+        countedAsShown = true
 
         val config = ConfigStore.read(this)
         setContent {
@@ -114,13 +133,34 @@ class ConfirmActivity : ComponentActivity() {
                     type0 = type0,
                     amount0 = amount0,
                     merchant = merchant,
+                    timeLabel = if (channel == CHANNEL_PAGE) {
+                        "时间：${
+                            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                                .format(Date(billTime))
+                        }（账单时间）"
+                    } else {
+                        "时间：现在（点记账的时刻）"
+                    },
                     onCancel = { finish() },
                     onSubmit = { type, amount, category, account, remark ->
-                        submit(config, type, amount, category, account, remark, merchant)
+                        submit(config, type, amount, category, account, remark, merchant, billTime)
                     },
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        // 没点记账就退出（取消/点空白/返回）→ 记 cancelled，
+        // 同一笔 1 小时内不再弹，防骚扰
+        if (countedAsShown && !submitted) {
+            DedupStore.markCancelled(this, dedupType, dedupAmount, dedupMerchant, dedupBillTime)
+            LogStore.append(
+                this,
+                "[confirm] 已取消：$dedupType ¥$dedupAmount $dedupMerchant",
+            )
+        }
+        super.onDestroy()
     }
 
     private fun submit(
@@ -131,9 +171,13 @@ class ConfirmActivity : ComponentActivity() {
         account: String,
         remark: String,
         merchant: String,
+        billTime: Long,
     ) {
         val amountText = String.format(Locale.US, "%.2f", amount)
-        val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        // 账单页通道传账单上的交易时间；通知通道传的是触发
+        // 时刻（≈现在），口径一致：extra 给什么时间就用什么
+        val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+            .format(Date(billTime))
         val uriBuilder = Uri.Builder()
             .scheme("xxjz")
             .authority("api")
@@ -161,6 +205,11 @@ class ConfirmActivity : ComponentActivity() {
             ).show()
             return
         }
+        submitted = true
+        // 去重条目按原始识别值记 booked（用户改了金额也按识别
+        // 值防重复弹——同一笔的身份是识别出的那笔）
+        DedupStore.markBooked(this, dedupType, dedupAmount, dedupMerchant, dedupBillTime)
+        LogStore.append(this, "[confirm] 已记账：$type ¥$amountText $merchant（$account）")
         // 记住这个商户这次选的分类，下次自动预选
         if (category != null && merchant.isNotBlank() && merchant != "未知商户") {
             val idx = config.categories.indexOf(category)
@@ -180,11 +229,13 @@ class ConfirmActivity : ComponentActivity() {
         const val EXTRA_TYPE = "xa_type"
         const val EXTRA_AMOUNT = "xa_amount"
         const val EXTRA_MERCHANT = "xa_merchant"
+        /** 账单时间（毫秒）：通知通道是触发时刻，账单页通道是交易时间。 */
+        const val EXTRA_TIME = "xa_time"
+        /** 触发通道：[CHANNEL_NOTIFY] / [CHANNEL_PAGE]。 */
+        const val EXTRA_CHANNEL = "xa_channel"
 
-        private const val DEDUP_PREFS = "xa_dedup"
-        private const val DEDUP_KEY = "last_key"
-        private const val DEDUP_TIME = "last_time"
-        private const val DEDUP_WINDOW_MS = 120_000L
+        const val CHANNEL_NOTIFY = "notify"
+        const val CHANNEL_PAGE = "page"
     }
 }
 
@@ -195,6 +246,7 @@ private fun ConfirmSheet(
     type0: String,
     amount0: Double,
     merchant: String,
+    timeLabel: String,
     onCancel: () -> Unit,
     onSubmit: (type: String, amount: Double, category: CategoryPair?, account: String, remark: String) -> Unit,
 ) {
@@ -312,7 +364,7 @@ private fun ConfirmSheet(
                     singleLine = true,
                 )
                 Text(
-                    text = "时间：现在（点记账的时刻）",
+                    text = timeLabel,
                     fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(top = 8.dp),

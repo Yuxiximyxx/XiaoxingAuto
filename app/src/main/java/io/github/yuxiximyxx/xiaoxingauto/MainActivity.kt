@@ -2,6 +2,9 @@ package io.github.yuxiximyxx.xiaoxingauto
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -125,6 +128,12 @@ private fun SettingsScreen() {
                         checked = config.alipayEnabled,
                         onCheckedChange = { persist(config.copy(alipayEnabled = it)) },
                     )
+                    SuperSwitch(
+                        title = "账单页识别",
+                        summary = "打开微信/支付宝的账单详情页会自动弹出记账窗（补记旧账单用这个）；与上面的通知识别共用微信/支付宝分开关",
+                        checked = config.billPageEnabled,
+                        onCheckedChange = { persist(config.copy(billPageEnabled = it)) },
+                    )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -155,6 +164,11 @@ private fun SettingsScreen() {
             }
 
             item {
+                DiagLogSection()
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            item {
                 SmallTitle(text = "使用说明")
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -162,7 +176,8 @@ private fun SettingsScreen() {
                             "2. 在小星记账「设置 → 扩展功能」里开启 URL Scheme（入账走小星官方接口，不开记不进去）；\n" +
                             "3. 在本页把账户名和分类填成与小星里一模一样的名字——小类和账户名必须在小星里已存在，对不上小星会拒绝入账；\n" +
                             "4. 付款后会弹确认窗，选好分类账户点「记账」才入账，不会自动静默记；记完会有一条「已记账」通知，6 秒后自动消失；\n" +
-                            "5. 同一笔（同金额同商户）2 分钟内只弹一次，避免支付 App 重发通知时重复记账；退款和红包不自动记。\n" +
+                            "5. 除了付款当时的通知，打开微信/支付宝的账单详情页也会弹记账窗（账单页识别），可以补记以前漏掉的账，入账时间用账单上的交易时间；\n" +
+                            "6. 防重复：通知里同一笔 2 分钟内只弹一次；同一笔账单记过后 24 小时内不再弹，弹窗取消后 1 小时内不再弹；退款和红包不自动记。\n" +
                             "注：模块不 hook 小星记账（它有加固），入账只走它的官方 xxjz://api/create 接口；小星没有回执，「已记账」通知表示入账请求已发出，最终以小星里的账目为准。",
                         fontSize = 14.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -517,6 +532,51 @@ private fun NotificationPermissionSection() {
                     onClick = { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(text = "去允许通知") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagLogSection() {
+    val context = LocalContext.current
+    var lineCount by remember { mutableStateOf(LogStore.readRecent(context).first) }
+
+    SmallTitle(text = "诊断日志")
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "记录识别命中/未命中的页面类名与原文摘录（共 $lineCount 行）。" +
+                    "哪个页面没弹、或金额商户抠错了，把日志复制出来发给开发者对着修规则。",
+                fontSize = 14.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row {
+                Button(
+                    onClick = {
+                        val (count, text) = LogStore.readRecent(context)
+                        lineCount = count
+                        if (text.isBlank()) {
+                            Toast.makeText(context, "还没有日志：先去微信/支付宝里付一笔或打开一张账单页", Toast.LENGTH_LONG).show()
+                        } else {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("XiaoxingAuto 日志", text))
+                            Toast.makeText(context, "已复制最近日志（共 $count 行）", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text(text = "复制最近日志") }
+                Spacer(modifier = Modifier.width(10.dp))
+                TextButton(
+                    text = "清空",
+                    onClick = {
+                        LogStore.clear(context)
+                        lineCount = 0
+                        Toast.makeText(context, "日志已清空", Toast.LENGTH_SHORT).show()
+                    },
+                )
             }
         }
     }

@@ -26,6 +26,8 @@ data class Config(
     val enabled: Boolean = true,
     val wechatEnabled: Boolean = true,
     val alipayEnabled: Boolean = true,
+    /** 账单页识别通道（v1.0.1）：打开支付成功页/账单详情页时抓页面文本识别。 */
+    val billPageEnabled: Boolean = true,
     val accounts: List<String> = DEFAULT_ACCOUNTS,
     val wechatAccount: String = DEFAULT_ACCOUNTS[0],
     val alipayAccount: String = DEFAULT_ACCOUNTS[1],
@@ -68,6 +70,7 @@ object ConfigStore {
 
     const val PROVIDER_AUTHORITY = "io.github.yuxiximyxx.xiaoxingauto.config"
     const val PROVIDER_METHOD_GET = "get"
+    const val PROVIDER_METHOD_LOG = "log"
     const val PROVIDER_EXTRA_CONFIG = "config"
 
     // ---------- 序列化 ----------
@@ -77,6 +80,7 @@ object ConfigStore {
         o.put("enabled", c.enabled)
         o.put("wechat", c.wechatEnabled)
         o.put("alipay", c.alipayEnabled)
+        o.put("billPage", c.billPageEnabled)
         o.put("accounts", JSONArray(c.accounts))
         o.put("wxAccount", c.wechatAccount)
         o.put("aliAccount", c.alipayAccount)
@@ -127,6 +131,7 @@ object ConfigStore {
                 enabled = o.optBoolean("enabled", true),
                 wechatEnabled = o.optBoolean("wechat", true),
                 alipayEnabled = o.optBoolean("alipay", true),
+                billPageEnabled = o.optBoolean("billPage", true),
                 accounts = if (accounts.isEmpty()) Config.DEFAULT_ACCOUNTS else accounts,
                 wechatAccount = o.optString("wxAccount", Config.DEFAULT_ACCOUNTS[0]),
                 alipayAccount = o.optString("aliAccount", Config.DEFAULT_ACCOUNTS[1]),

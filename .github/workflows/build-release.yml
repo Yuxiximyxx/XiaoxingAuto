@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.0-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.1-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.0-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.1-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,20 +68,19 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: XiaoxingAuto 1.0.0 — 小星记账自动记账
+          tag_name: v1.0.1
+          name: XiaoxingAuto 1.0.1 — 账单页识别
           body: |
-            ## 小星自动记账 1.0.0（第 1 次迭代）
+            ## 小星自动记账 1.0.1（第 2 次迭代）
 
-            给小星记账 4.0.8 做自动记账的 LSPosed 模块，仿钱迹自动记账形态：
+            新增「账单页识别」通道：v1.0.0 只有通知识别，打开旧账单的详情页不会弹窗（看账单页不发通知）。本版在微信 / 支付宝进程内看页面，打开支付成功页或账单详情页时遍历页面文本，按账单语义提取金额、商户、交易时间，命中后走同一套确认窗流程，入账时间用账单上的交易时间，可以补记漏掉的旧账单。
 
-            - 抓账侧在微信 / 支付宝进程里 hook 通知，识别付款/收款成功通知，解析金额与商户；
-            - 识别后弹 Miuix 确认窗：金额可改、分类（带商户记忆预选）、账户（按来源预选）、备注预填商户名，点了「记账」才入账；
-            - 入账只走小星官方 URL Scheme `xxjz://api/create`，不 hook 小星（它有加固）；记账前请在小星「设置 → 扩展功能」开启 URL Scheme；
-            - 记完账发一条「已记账 ¥X」高优先级通知（分类+账户+商户），6 秒自动消失；
-            - 同一笔（同金额同商户）2 分钟内只弹一次；退款、红包不自动记。
+            - 页面判定：类名关键词初筛 + 文本里同时有金额与账单语义才算数，不绑死某个类名；H5 页面尝试取 WebView 文本；
+            - 防重复与通知通道共用同一套落盘去重：同一笔记过后 24 小时内不再弹，弹窗取消后 1 小时内不再弹，通知里同一笔 2 分钟内只弹一次；
+            - 设置页新增「账单页识别」开关（默认开）和「诊断日志」区：识别命中/未命中的页面类名与原文摘录都在里面，可一键复制回传修规则；
+            - 通知通道、确认窗、Scheme 入账、「已记账」通知与 v1.0.0 相同。
 
-            作用域：微信、支付宝。设置页有账户/分类清单编辑、商户记忆管理与 0.01 元 Scheme 自检。
+            作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。
 
-            ⚠️ 首版未真机验证：通知文案解析按常见句式写的规则，微信/支付宝实际通知格式需真机各付一笔核对。
+            ⚠️ 未真机验证：账单页文案格式按常见账单页写的规则，微信/支付宝实际页面需真机各打开一笔核对；如未命中，请在设置页复制诊断日志回传（里面有页面类名与原文）。
           files: dist/*.apk
