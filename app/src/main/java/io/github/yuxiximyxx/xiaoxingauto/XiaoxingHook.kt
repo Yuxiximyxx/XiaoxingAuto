@@ -48,6 +48,7 @@ class XiaoxingHook : IXposedHookLoadPackage {
                         val ctx = param.args[0] as? Context ?: return
                         ConfigStore.refreshAsync(ctx)
                         (param.thisObject as? Application)?.let { app ->
+                            HostForeground.install(app)
                             PageCapture.install(app, source)
                         }
                     }
@@ -111,6 +112,7 @@ class XiaoxingHook : IXposedHookLoadPackage {
             merchant = parsed.merchant,
             timeMillis = System.currentTimeMillis(),
             channel = ConfirmActivity.CHANNEL_NOTIFY,
+            activity = HostForeground.current(),
         )
     }
 

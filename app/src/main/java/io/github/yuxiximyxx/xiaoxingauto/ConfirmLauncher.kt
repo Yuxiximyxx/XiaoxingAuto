@@ -1,5 +1,6 @@
 package io.github.yuxiximyxx.xiaoxingauto
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,18 +14,23 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 拉起确认窗的共享通道（hook 侧，微信/支付宝进程内）：通知
  * 通道（v1.0.0）与账单页通道（v1.0.1）识别成功后都经这里
- * 拉起 [ConfirmActivity]，并共用同一套进程内去重：
+ * 出窗，并共用同一套进程内去重：
  *
  * - 通知通道：键 类型|金额|商户，120 秒内只弹一次（支付 App
  *   常把同一笔通知更新/重发多次）；
  * - 账单页通道：键 类型|金额|商户|账单时间，1 小时内只弹
  *   一次（同一账单页反复进出、多次扫描不叠窗）；已记账的
- *   24 小时抑制与取消后的 1 小时抑制由确认窗侧的
- *   [DedupStore] 落盘权威负责，这里只做进程内的第一道。
+ *   24 小时抑制与取消后的 1 小时抑制由落盘去重权威负责
+ *   （模块进程的 DedupStore，两个出窗形态各自接回它）。
  *
- * 宿主在前台时直接 startActivity；不在前台走高优先级全屏
- * Intent 通知兜底（自带标记，hook 自己会跳过这条通知，防
- * 自触发）。
+ * 出窗形态（v1.0.8）：
+ * 1. 宿主有前台 Activity（账单页通道调用方直接给，通知通道
+ *    从 [HostForeground] 取）→ [ConfirmDialog] 在宿主进程内
+ *    直弹，不启 Activity、不切任务；直弹自身失败时回落 2；
+ * 2. 旧路径：拉起模块的 [ConfirmActivity]（宿主在前台时
+ *    直接 startActivity）；宿主不在前台则走高优先级全屏
+ *    Intent 通知兜底（自带标记，hook 自己会跳过这条通知，
+ *    防自触发）。
  */
 object ConfirmLauncher {
 
@@ -41,8 +47,10 @@ object ConfirmLauncher {
     private val recent = ConcurrentHashMap<String, Long>()
 
     /**
-     * @return true 表示已处理（拉起或发兜底通知）；false 表示被
-     * 进程内去重抑制。
+     * @param activity 宿主当前前台 Activity（账单页通道传命中
+     * 页本身；通知通道传 null，内部从 [HostForeground] 取）。
+     * @return true 表示已处理（出窗/直弹请求已交出/兜底通知
+     * 已发）；false 表示被进程内去重抑制。
      */
     fun launch(
         ctx: Context,
@@ -52,6 +60,7 @@ object ConfirmLauncher {
         merchant: String,
         timeMillis: Long,
         channel: String,
+        activity: Activity? = null,
     ): Boolean {
         val now = System.currentTimeMillis()
         val window = if (channel == ConfirmActivity.CHANNEL_PAGE) PAGE_DEDUP_MS else NOTIFY_DEDUP_MS
@@ -67,6 +76,31 @@ object ConfirmLauncher {
             recent.entries.removeAll { now >= it.value }
         }
 
+        val hostActivity = activity ?: HostForeground.current()
+        if (hostActivity != null && isHostForeground(ctx)) {
+            ConfirmDialog.requestShow(
+                hostActivity, source, type, amount, merchant, timeMillis, channel,
+            ) {
+                legacyLaunch(ctx, source, type, amount, merchant, timeMillis, channel, key)
+            }
+            DiagLog.log(ctx, "launch", "已走 Dialog 直弹：$key（$channel）")
+            return true
+        }
+        legacyLaunch(ctx, source, type, amount, merchant, timeMillis, channel, key)
+        return true
+    }
+
+    /** 旧出窗路径：ConfirmActivity（前台直拉）/ 全屏通知兜底（后台）。 */
+    private fun legacyLaunch(
+        ctx: Context,
+        source: String,
+        type: String,
+        amount: Double,
+        merchant: String,
+        timeMillis: Long,
+        channel: String,
+        key: String,
+    ) {
         val intent = Intent().apply {
             component = ComponentName(MODULE_PKG, "$MODULE_PKG.ConfirmActivity")
             putExtra(ConfirmActivity.EXTRA_SOURCE, source)
@@ -77,18 +111,16 @@ object ConfirmLauncher {
             putExtra(ConfirmActivity.EXTRA_CHANNEL, channel)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-
         if (isHostForeground(ctx)) {
             try {
                 ctx.startActivity(intent)
                 DiagLog.log(ctx, "launch", "已拉起确认窗：$key（$channel）")
-                return true
+                return
             } catch (t: Throwable) {
                 DiagLog.log(ctx, "launch", "直接拉起确认窗失败，转全屏通知兜底: $t")
             }
         }
         postFallbackNotification(ctx, intent, type, amount, merchant)
-        return true
     }
 
     /** 宿主不在前台时：发一条高优先级通知，全屏 Intent 兜底拉起确认窗，点通知也能进。 */

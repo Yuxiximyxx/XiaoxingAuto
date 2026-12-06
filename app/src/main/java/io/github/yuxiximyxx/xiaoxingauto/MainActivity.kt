@@ -10,11 +10,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
@@ -29,8 +28,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,8 +41,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.view.WindowCompat
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
@@ -175,8 +179,8 @@ private fun SettingsScreen() {
                     Text(
                         text = "1. 在 LSPosed 里启用本模块，作用域勾「微信」和「支付宝」，然后强停一次微信和支付宝（或重启作用域）；\n" +
                             "2. 在小星记账「设置 → 扩展功能」里开启 URL Scheme（入账走小星官方接口，不开记不进去）；\n" +
-                            "3. 在本页把账户名和分类填成与小星里一模一样的名字——小类和账户名必须在小星里已存在，对不上小星会拒绝入账；\n" +
-                            "4. 付款后会弹确认窗，选好分类账户点「记账」才入账，不会自动静默记；记完会有一条「已记账」通知，6 秒后自动消失；\n" +
+                            "3. 分类已按小星默认分类预置；账户名和分类名要与小星里一模一样——小类和账户名必须在小星里已存在，对不上小星会拒绝入账，不符的在本页改；\n" +
+                            "4. 付款后会弹确认窗（直接浮在微信/支付宝页面上，宿主在后台时才跳模块页面），选好分类账户点「记账」才入账，不会自动静默记；记完会有一条「已记账」通知，6 秒后自动消失，没看到通知就看本页「通知权限」一栏的状态；\n" +
                             "5. 除了付款当时的通知，打开微信/支付宝的账单详情页也会弹记账窗（账单页识别），可以补记以前漏掉的账，入账时间用账单上的交易时间；\n" +
                             "6. 防重复：通知里同一笔 2 分钟内只弹一次；同一笔账单记过后 24 小时内不再弹，弹窗取消后 1 小时内不再弹；退款和红包不自动记。\n" +
                             "注：模块不 hook 小星记账（它有加固），入账只走它的官方 xxjz://api/create 接口；小星没有回执，「已记账」通知表示入账请求已发出，最终以小星里的账目为准。",
@@ -324,87 +328,149 @@ private fun OptionLine(text: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun CategorySection(config: Config, persist: (Config) -> Unit) {
-    var newParent by remember { mutableStateOf("") }
-    var newChild by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    var restoreArmed by remember { mutableStateOf(false) }
 
-    SmallTitle(text = "常用分类（大类 - 小类）")
+    SmallTitle(text = "分类清单（支出 / 收入分开）")
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
-            if (config.categories.isEmpty()) {
-                Text(
-                    text = "还没有分类。确认窗里没分类可选，先在下面添加。",
-                    fontSize = 14.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
-            config.categories.forEachIndexed { idx, pair ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${pair.parent} · ${pair.child}",
-                        fontSize = 15.sp,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        text = "删除",
-                        onClick = {
-                            val next = config.categories.toMutableList()
-                            next.removeAt(idx)
-                            // 商户记忆存的是下标，删一条后整体重算：清掉失效与错位项
-                            val mm = config.merchantMemory.filterValues { it != idx }
-                                .mapValues { (_, v) -> if (v > idx) v - 1 else v }
-                            persist(config.copy(categories = next, merchantMemory = mm))
-                        },
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextField(
-                    value = newParent,
-                    onValueChange = { newParent = it },
-                    label = "大类",
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                TextField(
-                    value = newChild,
-                    onValueChange = { newChild = it },
-                    label = "小类",
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(onClick = {
-                    val p = newParent.trim()
-                    val c = newChild.trim()
-                    if (p.isNotEmpty() && c.isNotEmpty() &&
-                        config.categories.none { it.parent == p && it.child == c }
-                    ) {
-                        persist(config.copy(categories = config.categories + CategoryPair(p, c)))
-                        newParent = ""
-                        newChild = ""
+            CategoryListEditor(
+                title = "支出分类",
+                categories = config.categories,
+                onAdd = { pair -> persist(config.copy(categories = config.categories + pair)) },
+                onDelete = { idx ->
+                    val next = config.categories.toMutableList()
+                    next.removeAt(idx)
+                    // 商户记忆存的是支出清单下标，删一条后整体重算：清掉失效与错位项
+                    val mm = config.merchantMemory.filterValues { it != idx }
+                        .mapValues { (_, v) -> if (v > idx) v - 1 else v }
+                    persist(config.copy(categories = next, merchantMemory = mm))
+                },
+            )
+            CategoryListEditor(
+                title = "收入分类",
+                categories = config.incomeCategories,
+                onAdd = { pair ->
+                    persist(config.copy(incomeCategories = config.incomeCategories + pair))
+                },
+                onDelete = { idx ->
+                    val next = config.incomeCategories.toMutableList()
+                    next.removeAt(idx)
+                    persist(config.copy(incomeCategories = next))
+                },
+            )
+            TextButton(
+                text = if (restoreArmed) {
+                    "再点一次：恢复小星默认分类（覆盖当前两份清单）"
+                } else {
+                    "恢复小星默认分类"
+                },
+                onClick = {
+                    if (restoreArmed) {
+                        persist(
+                            config.copy(
+                                categories = Config.DEFAULT_CATEGORIES,
+                                incomeCategories = Config.DEFAULT_INCOME_CATEGORIES,
+                            ),
+                        )
+                        restoreArmed = false
+                        Toast.makeText(
+                            context, "已恢复小星默认分类（商户记忆未动）", Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        restoreArmed = true
                     }
-                }) { Text(text = "添加") }
-            }
+                },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
             Text(
-                text = "小类必须在小星记账里已存在（大类是它所属的大类），名字一字不能差；先去小星把分类建好再填这里。",
+                text = "默认已按小星记账的默认分类树预置。分类名（尤其小类）必须与小星里一模一样、" +
+                    "小类必须在小星里已存在，对不上小星会拒绝入账；与你的小星不符的在这里增删改。" +
+                    "「恢复小星默认分类」只重置这两份清单，商户记忆不动。",
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun CategoryListEditor(
+    title: String,
+    categories: List<CategoryPair>,
+    onAdd: (CategoryPair) -> Unit,
+    onDelete: (Int) -> Unit,
+) {
+    var newParent by remember { mutableStateOf("") }
+    var newChild by remember { mutableStateOf("") }
+
+    Text(
+        text = title,
+        fontSize = 13.sp,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    if (categories.isEmpty()) {
+        Text(
+            text = "还没有分类。确认窗里这个方向没分类可选，先在下面添加（或恢复小星默认分类）。",
+            fontSize = 14.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
+    categories.forEachIndexed { idx, pair ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${pair.parent} · ${pair.child}",
+                fontSize = 15.sp,
+                color = MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "删除",
+                onClick = { onDelete(idx) },
+            )
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextField(
+            value = newParent,
+            onValueChange = { newParent = it },
+            label = "大类",
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        TextField(
+            value = newChild,
+            onValueChange = { newChild = it },
+            label = "小类",
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Button(onClick = {
+            val p = newParent.trim()
+            val c = newChild.trim()
+            if (p.isNotEmpty() && c.isNotEmpty() &&
+                categories.none { it.parent == p && it.child == c }
+            ) {
+                onAdd(CategoryPair(p, c))
+                newParent = ""
+                newChild = ""
+            }
+        }) { Text(text = "添加") }
     }
 }
 
@@ -507,35 +573,77 @@ private fun SelfCheckSection(config: Config) {
 @Composable
 private fun NotificationPermissionSection() {
     val context = LocalContext.current
-    if (Build.VERSION.SDK_INT < 33) return
-    var granted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
+    val activity = context as? ComponentActivity
+    // 实时状态：从系统设置页改完开关切回来（ON_RESUME）立即重算，
+    // 不用杀进程重进设置页才看得到变化
+    var resumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(activity) {
+        val lifecycle = activity?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
     }
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { result -> granted = result }
+    val status = remember(resumeTick) { notificationStatus(context) }
 
     SmallTitle(text = "通知权限")
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = if (granted) "已允许通知，「已记账」实况通知可以正常弹出。"
-                else "还没允许通知：入账不受影响，但记完账的「已记账」提醒不会出现。",
+                text = when {
+                    status.allOn ->
+                        "已开启：记完账的「已记账」实况通知会正常弹出，6 秒后自动消失。"
+                    !status.runtimeGranted ->
+                        "未开启：通知权限还没给，「已记账」通知不会出现。记账本身不受影响，" +
+                            "确认窗提交后有 Toast 提示已记账。"
+                    else ->
+                        "未开启：模块的通知总开关被关掉了，「已记账」通知不会出现。" +
+                            "记账本身不受影响，确认窗提交后有 Toast 提示已记账。"
+                },
                 fontSize = 14.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            if (!granted) {
+            if (!status.allOn) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
-                    onClick = { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                            )
+                        } catch (t: Throwable) {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                            } catch (ignored: Throwable) {
+                                // 系统设置也拉不起来时算了，不崩
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(text = "去允许通知") }
+                ) { Text(text = "去系统设置开启通知") }
             }
         }
     }
+}
+
+private data class NotificationStatus(val runtimeGranted: Boolean, val switchOn: Boolean) {
+    val allOn: Boolean get() = runtimeGranted && switchOn
+}
+
+/** 通知可用状态：运行时权限（Android 13+）与应用通知总开关两项都得过。 */
+private fun notificationStatus(context: Context): NotificationStatus {
+    val runtime = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+    val switchOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    return NotificationStatus(runtime, switchOn)
 }
 
 @Composable
