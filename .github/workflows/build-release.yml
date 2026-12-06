@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.2-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.3-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.2-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.3-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,20 +68,20 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: XiaoxingAuto 1.0.2 — 修微信账单页 H5 取文
+          tag_name: v1.0.3
+          name: XiaoxingAuto 1.0.3 — 修账单页取文选错控件
           body: |
-            ## 小星自动记账 1.0.2（第 3 次迭代）
+            ## 小星自动记账 1.0.3（第 4 次迭代）
 
-            修账单页识别在微信里未命中：真机日志实证，微信账单详情是 MMWebViewUI 里的 H5 页面，宿主是腾讯 XWeb 内核 WebView（不是系统 WebView），内容画在画布上、原生 View 树里没有文本，1.0.1 的两条取文通道双双落空（「页面无文本」）。
+            修账单页取文选错控件：1.0.2 强停微信后的真机日志实证，取文按「类名含 WebView + 面积最大」选中的是 WebViewKeyboardLinearLayout——那只是防键盘遮挡的布局容器，名字里带 WebView 而已，根本没有取文方法（JS 报错 NoSuchMethodException），真正的 XWeb WebView 在它里面从没被试过。
 
-            - 取文改反射式：凡类名含 WebView/XWeb 的控件（XWeb、腾讯 TBS、UC 内核、支付宝 H5 容器内层都覆盖），一律反射调 evaluateJavascript 取页面文本，JS 回调一到立刻解析触发，不再只认系统 WebView；
-            - 扫描窗口拉长：页面打开后 0.6/2/4/7/10 秒多次补扫（H5 加载慢），每次都重新取文，命中即停；
-            - 诊断日志补强：疑似页面会记下 WebView 的实际地址（URL）、JS 返回长度或报错原因、页面 intent 参数，未命中时能分清是「没找到 WebView」「JS 返回空」还是「JS 报错」；
-            - 通知通道、去重、确认窗、设置开关与 1.0.1 相同。
+            - 候选逐个试：把页面里所有类名带 WebView/XWeb 的控件都收集起来（包括布局容器里面的子控件），逐个尝试取文，任一成功即停，不再只试面积最大的一个；单个候选回调超时会自动试下一个；
+            - 候选排序：有取文方法的、类名像真 WebView（XWeb/TBS/以 WebView 结尾）的排前面，纯布局容器垫底；每次尝试的控件类名与成功/失败原因都记进诊断日志；
+            - 诊断再补强：疑似账单页会转储一份控件树类名清单（类名带 WebView 的标星），intent 里的 rawUrl、shortUrl、webpageTitle 改记具体值，方便认页面类型；
+            - 通知通道、账单页判定、去重、确认窗、设置开关与 1.0.2 相同。
 
             作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。
 
-            ⚠️ 未真机验证：请先验微信账单详情页打开一笔旧账单能不能弹确认窗；若仍未命中，把设置页「诊断日志」复制回传——新版日志里有 URL 与 JS 返回情况，照着继续修。
+            ⚠️ 未真机验证：请先验微信账单详情页打开一笔旧账单能不能弹确认窗；若仍未命中，把设置页「诊断日志」复制回传——新版日志里有逐个候选的尝试结果与控件树类名清单，照着继续修。
 
           files: dist/*.apk

@@ -16,34 +16,43 @@ import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 账单页识别通道（v1.0.1 新增，v1.0.2 修 H5 取文）：在微信/支付宝
- * 进程内注册 Activity 生命周期回调，当前台 Activity 疑似支付
- * 成功页/账单详情页时，遍历其 View 树（含弹窗窗口）收集文本，
- * 交给 [BillPageParser] 按账单语义提取金额、商户、时间、方向，
- * 命中后走与通知通道相同的确认窗流程。
+ * 账单页识别通道（v1.0.1 新增，v1.0.2 修 H5 取文，v1.0.3 修
+ * 取文选错控件）：在微信/支付宝进程内注册 Activity 生命周期
+ * 回调，当前台 Activity 疑似支付成功页/账单详情页时，遍历其
+ * View 树（含弹窗窗口）收集文本，交给 [BillPageParser] 按
+ * 账单语义提取金额、商户、时间、方向，命中后走与通知通道
+ * 相同的确认窗流程。
  *
  * v1.0.1 在微信账单详情上未命中（真机日志实证）：页面是
  * MMWebViewUI 里的 H5，宿主是腾讯 XWeb 内核 WebView（不是
  * android.webkit.WebView），内容画在画布上、原生 View 树里
- * 没有任何 TextView，两条取文通道（遍历 TextView + 对系统
- * WebView 调 evaluateJavascript）双双落空。
+ * 没有任何 TextView，两条取文通道双双落空。
  *
- * v1.0.2 的修法：
- * - 取文改为反射式：遍历时凡类名含 webview/xweb 的 View 都记
- *   为候选（覆盖 com.tencent.xweb.*、com.tencent.smtt.sdk.*、
- *   UC 内核、支付宝 H5 容器内层等），反射调用其
- *   evaluateJavascript(String, ValueCallback)（XWeb 的回调
- *   接口签名与 android.webkit.ValueCallback 兼容，用动态
- *   代理接回调）；方法不存在时退而反射 getWebView 等拿内层
- *   再试。回调异步到达后立即解析触发，不等同步扫描时刻。
- * - 扫描窗口拉长：resumed 后 0.6/2/4/7/10 秒多次扫描（H5
- *   常没那么快加载完），每次都可重发 JS 取文（页面内容会
- *   变），任一次命中即停；pause 时取消该 Activity 的待扫
- *   任务。
- * - 诊断补强：疑似页面记录 WebView 类名、反射 getUrl()、
- *   JS 返回长度或失败异常类名、intent extras 的 key 列表；
- *   未命中原因区分「没找到 WebView」「JS 返回空」「JS 报错」
- *   「反射无 evaluateJavascript」。
+ * v1.0.2 的修法：取文改反射式（类名含 webview/xweb 的 View
+ * 都记为候选，反射调 evaluateJavascript，方法不存在时退而
+ * 反射 getWebView 等拿内层再试，回调到达即解析）；扫描窗口
+ * 拉长为 resumed 后 0.6/2/4/7/10 秒多次补扫。
+ *
+ * v1.0.3 的修法（强停微信后真机日志实证：v1.0.2 按「类名含
+ * webview + 面积最大」选中的是 WebViewKeyboardLinearLayout
+ * ——那只是防键盘遮挡的布局容器，名字里带 WebView 而已，
+ * 没有 evaluateJavascript/getUrl，JS 报错
+ * NoSuchMethodException；真正的 XWeb WebView 是它里面的子
+ * 控件，从没被收集、更没被试过）：
+ * - 收集时对类名含 webview/xweb 的 ViewGroup 继续往下遍历，
+ *   把容器里的子 WebView 也收进候选；
+ * - 候选逐个试：按优先级排序后逐个反射取文，任一成功（回调
+ *   返回）即用它并停止尝试其余；每次尝试的类名与结果都记
+ *   诊断日志；单个候选回调超时（3 秒）自动试下一个；
+ * - 候选排序：① 反射确认有 evaluateJavascript 的在前，其中
+ *   类名含 xweb/smtt 或以 WebView 结尾的真 WebView 更靠前；
+ *   ② 类名像真 WebView 但反射没找到方法的次之；③ 纯布局
+ *   容器（含 Layout/ViewGroup 字样且无 evaluateJavascript）
+ *   垫底；
+ * - 诊断再补强：疑似页面首次扫描转储一份窗口 View 树的去重
+ *   类名清单（含 WebView 字样的标星）；intent extras 里
+ *   rawUrl/shortUrl/webpageTitle 三个键记具体值，其余仍只
+ *   记 key。
  *
  * 页面判定双条件不变：类名关键词只是初筛（wallet/bill/
  * cashier/pay/trade/order/h5/webview…），最终以文本里同时
@@ -63,13 +72,27 @@ object PageCapture {
     /** JS 回调迟迟不回时，未命中日志的兜底落点（相对 resumed）。 */
     private const val MISS_FINALIZE_DELAY_MS = 14_000L
 
+    /** 单个候选等 JS 回调的上限：超时就试下一个候选。 */
+    private const val JS_ATTEMPT_TIMEOUT_MS = 3_000L
+
+    /** 控件树类名转储的深度与条数上限，防日志爆炸。 */
+    private const val TREE_DUMP_MAX_DEPTH = 14
+    private const val TREE_DUMP_MAX_CLASSES = 120
+
+    /** intent extras 里记具体值的键（认页面类型用），其余只记 key。 */
+    private val EXTRA_VALUE_KEYS = listOf("rawUrl", "shortUrl", "webpageTitle")
+
     private class ScanState {
         var triggered = false
         var missLogged = false
         var extrasLogged = false
         var jsInfoLogged = false
+        var treeDumpLogged = false
         var finalScan = false
         var jsPending = 0
+
+        /** 是否有一条候选尝试链正在进行（防多次扫描重复发链）。 */
+        var evalChainActive = false
 
         /** 最近一次 JS 取文的结果描述，进未命中日志区分原因。 */
         var lastJsInfo: String = "没找到 WebView"
@@ -128,12 +151,7 @@ object PageCapture {
         val state = states.getOrPut(activity) { ScanState() }
         if (!state.extrasLogged) {
             state.extrasLogged = true
-            val keys = try {
-                activity.intent?.extras?.keySet()?.joinToString(",") ?: "无"
-            } catch (t: Throwable) {
-                "读取失败: ${t.javaClass.simpleName}"
-            }
-            DiagLog.log(activity, "page", "$className intent extras keys: $keys")
+            DiagLog.log(activity, "page", "$className intent extras: ${describeExtras(activity)}")
         }
 
         val list = pending.getOrPut(activity) { ArrayList() }
@@ -155,10 +173,36 @@ object PageCapture {
         }.also { handler.postDelayed(it, MISS_FINALIZE_DELAY_MS) })
     }
 
+    /** extras 描述：全部 key + rawUrl/shortUrl/webpageTitle 三个键的值。 */
+    private fun describeExtras(activity: Activity): String {
+        return try {
+            val extras = activity.intent?.extras ?: return "无"
+            val keys = extras.keySet().joinToString(",")
+            val values = EXTRA_VALUE_KEYS.mapNotNull { key ->
+                if (!extras.containsKey(key)) return@mapNotNull null
+                val v = try {
+                    @Suppress("DEPRECATION")
+                    extras.get(key)?.toString()
+                } catch (t: Throwable) {
+                    null
+                }
+                if (v.isNullOrBlank()) null else "$key=${v.take(300)}"
+            }
+            if (values.isEmpty()) keys
+            else "$keys；值：${values.joinToString(" | ")}"
+        } catch (t: Throwable) {
+            "读取失败: ${t.javaClass.simpleName}"
+        }
+    }
+
     private fun scan(activity: Activity, source: String, state: ScanState, last: Boolean) {
         if (state.triggered) return
         if (activity.isFinishing || activity.isDestroyed) return
         if (last) state.finalScan = true
+        if (!state.treeDumpLogged) {
+            state.treeDumpLogged = true
+            dumpViewTreeClasses(activity)
+        }
         val items = ArrayList<TextItem>()
         val webCandidates = ArrayList<View>()
         for (root in allWindowRoots(activity)) {
@@ -212,12 +256,93 @@ object PageCapture {
         )
     }
 
-    // ---------- 反射式 WebView 取文 ----------
+    // ---------- 控件树类名转储（诊断） ----------
 
     /**
-     * 对最大的 WebView 候选反射调 evaluateJavascript 取
-     * innerText。回调是异步的：到达后立刻把文本合并进原生
-     * 文本再解析一次，命中即触发确认窗，不等下一次扫描。
+     * 把疑似账单页窗口 View 树的去重类名清单记一条诊断日志
+     * （限深 [TREE_DUMP_MAX_DEPTH]、限 [TREE_DUMP_MAX_CLASSES]
+     * 条，类名含 webview/xweb 的标星）。下一版若还要钉具体
+     * WebView 类名靠它，不用再靠猜。
+     */
+    private fun dumpViewTreeClasses(activity: Activity) {
+        val names = LinkedHashSet<String>()
+        var truncated = false
+        fun walk(view: View, depth: Int) {
+            if (names.size >= TREE_DUMP_MAX_CLASSES) {
+                truncated = true
+                return
+            }
+            if (!view.isShown) return
+            var name = view.javaClass.name
+            val lower = name.lowercase()
+            if (lower.contains("webview") || lower.contains("xweb")) name = "*$name"
+            names.add(name)
+            if (depth >= TREE_DUMP_MAX_DEPTH) return
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    walk(view.getChildAt(i), depth + 1)
+                    if (names.size >= TREE_DUMP_MAX_CLASSES) {
+                        truncated = true
+                        return
+                    }
+                }
+            }
+        }
+        try {
+            for (root in allWindowRoots(activity)) walk(root, 0)
+        } catch (t: Throwable) {
+            DiagLog.log(activity, "page-tree", "${activity.javaClass.name} 类名转储失败: ${t.javaClass.simpleName}")
+            return
+        }
+        val suffix = if (truncated) " …(已截断)" else ""
+        DiagLog.log(
+            activity, "page-tree",
+            "${activity.javaClass.name} View 树类名（${names.size}）: ${names.joinToString(", ")}$suffix",
+        )
+    }
+
+    // ---------- 反射式 WebView 取文（候选逐个试） ----------
+
+    /**
+     * 候选优先级（数字越小越先试）：
+     * 0 = 有 evaluateJavascript 且类名像真 WebView；
+     * 1 = 有 evaluateJavascript（其余形态）；
+     * 2 = 类名像真 WebView 但反射没找到 evaluateJavascript
+     *     （仍可试 getWebView 拿内层）；
+     * 3 = 其余类名带 webview/xweb 的控件；
+     * 4 = 纯布局容器（含 Layout/ViewGroup 字样且无
+     *     evaluateJavascript），垫底。
+     * 「像真 WebView」= 类名含 xweb/smtt，或以 WebView 结尾。
+     */
+    private fun candidateRank(view: View): Int {
+        val name = view.javaClass.name
+        val lower = name.lowercase()
+        val hasEval = findEvaluateJavascript(view.javaClass) != null
+        val realWebView = lower.contains("xweb") || lower.contains("smtt") ||
+            name.endsWith("WebView")
+        val containerLike = lower.contains("layout") || lower.contains("viewgroup")
+        return when {
+            hasEval && realWebView -> 0
+            hasEval -> 1
+            realWebView -> 2
+            containerLike -> 4
+            else -> 3
+        }
+    }
+
+    private fun sortCandidates(candidates: List<View>): List<View> =
+        candidates.distinct().sortedWith(
+            compareBy<View> { candidateRank(it) }
+                .thenByDescending { it.width * it.height },
+        )
+
+    /**
+     * 对候选逐个反射调 evaluateJavascript 取 innerText：排序后
+     * 从第一个开始试，任一候选的回调返回（哪怕返回空）即视为
+     * 该候选可用、用它取文并停止尝试其余；同步报错或回调超时
+     * 则试下一个。回调到达后立刻把文本合并进原生文本再解析
+     * 一次，命中即触发确认窗，不等下一次扫描。一条尝试链进行
+     * 中时，后续扫描不重复发链（链结束后的扫描会再发）。
      */
     private fun fireJsEval(
         activity: Activity,
@@ -227,13 +352,59 @@ object PageCapture {
         baseItems: List<TextItem>,
         treeReason: String,
     ) {
-        val target = candidates.maxByOrNull { it.width * it.height } ?: return
+        if (state.evalChainActive) return
+        val sorted = sortCandidates(candidates)
+        if (sorted.isEmpty()) return
+        state.evalChainActive = true
+        tryCandidate(activity, source, state, sorted, 0, baseItems, treeReason)
+    }
+
+    private fun tryCandidate(
+        activity: Activity,
+        source: String,
+        state: ScanState,
+        sorted: List<View>,
+        index: Int,
+        baseItems: List<TextItem>,
+        treeReason: String,
+    ) {
+        if (state.triggered || activity.isFinishing || activity.isDestroyed) {
+            state.evalChainActive = false
+            return
+        }
+        if (index >= sorted.size) {
+            state.evalChainActive = false
+            maybeLogMissFromJs(activity, state, treeReason, baseItems)
+            return
+        }
+        val target = sorted[index]
         val wvClass = target.javaClass.name
         val url = reflectGetUrl(target) ?: "未知"
         state.jsPending++
+        var settled = false
+        val timeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            state.jsPending--
+            state.lastJsInfo = "JS 回调超时（webview=$wvClass url=$url）"
+            DiagLog.log(
+                activity, "page-js",
+                "${activity.javaClass.name} 候选[$index/${sorted.size}] $wvClass 回调超时，试下一个",
+            )
+            tryCandidate(activity, source, state, sorted, index + 1, baseItems, treeReason)
+        }
+        handler.postDelayed(timeout, JS_ATTEMPT_TIMEOUT_MS)
         evalJsText(target, depth = 0,
             onText = { raw ->
+                if (settled) return@evalJsText
+                settled = true
+                handler.removeCallbacks(timeout)
                 state.jsPending--
+                state.evalChainActive = false
+                DiagLog.log(
+                    activity, "page-js",
+                    "${activity.javaClass.name} 候选[$index/${sorted.size}] $wvClass 取文成功",
+                )
                 if (state.triggered || activity.isFinishing || activity.isDestroyed) {
                     return@evalJsText
                 }
@@ -258,13 +429,18 @@ object PageCapture {
                 }
             },
             onError = { e ->
+                if (settled) return@evalJsText
+                settled = true
+                handler.removeCallbacks(timeout)
                 state.jsPending--
                 state.lastJsInfo = "JS 报错：${e.javaClass.simpleName}: ${e.message ?: ""}" +
                     "（webview=$wvClass url=$url）"
+                DiagLog.log(
+                    activity, "page-js",
+                    "${activity.javaClass.name} 候选[$index/${sorted.size}] $wvClass 失败：${e.javaClass.simpleName}，试下一个",
+                )
                 logJsInfoOnce(activity, state, wvClass, url, "JS 报错：${e.javaClass.simpleName}")
-                if (!activity.isFinishing && !activity.isDestroyed) {
-                    maybeLogMissFromJs(activity, state, treeReason, baseItems)
-                }
+                tryCandidate(activity, source, state, sorted, index + 1, baseItems, treeReason)
             })
     }
 
@@ -456,9 +632,17 @@ object PageCapture {
         if (!view.isShown) return
         val className = view.javaClass.name.lowercase()
         if (className.contains("webview") || className.contains("xweb")) {
-            // 系统 WebView、XWeb、TBS、UC 内核都走反射 JS 通道；
-            // 其内部不是原生 TextView 树，不再往下遍历。
+            // 系统 WebView、XWeb、TBS、UC 内核都记为候选，走反射
+            // JS 通道。但名字带 WebView 的不一定是真 WebView：
+            // WebViewKeyboardLinearLayout 只是防键盘遮挡的容器，
+            // 真 WebView 是它的子控件——所以是 ViewGroup 就继续
+            // 往下遍历，把子候选也收齐，逐个试时再按优先级排。
             webCandidates.add(view)
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    collect(view.getChildAt(i), out, webCandidates, budget)
+                }
+            }
             return
         }
         if (view is TextView) {
