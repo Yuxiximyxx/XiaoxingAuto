@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.1-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.2-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.1-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.2-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,19 +68,20 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: XiaoxingAuto 1.0.1 — 账单页识别
+          tag_name: v1.0.2
+          name: XiaoxingAuto 1.0.2 — 修微信账单页 H5 取文
           body: |
-            ## 小星自动记账 1.0.1（第 2 次迭代）
+            ## 小星自动记账 1.0.2（第 3 次迭代）
 
-            新增「账单页识别」通道：v1.0.0 只有通知识别，打开旧账单的详情页不会弹窗（看账单页不发通知）。本版在微信 / 支付宝进程内看页面，打开支付成功页或账单详情页时遍历页面文本，按账单语义提取金额、商户、交易时间，命中后走同一套确认窗流程，入账时间用账单上的交易时间，可以补记漏掉的旧账单。
+            修账单页识别在微信里未命中：真机日志实证，微信账单详情是 MMWebViewUI 里的 H5 页面，宿主是腾讯 XWeb 内核 WebView（不是系统 WebView），内容画在画布上、原生 View 树里没有文本，1.0.1 的两条取文通道双双落空（「页面无文本」）。
 
-            - 页面判定：类名关键词初筛 + 文本里同时有金额与账单语义才算数，不绑死某个类名；H5 页面尝试取 WebView 文本；
-            - 防重复与通知通道共用同一套落盘去重：同一笔记过后 24 小时内不再弹，弹窗取消后 1 小时内不再弹，通知里同一笔 2 分钟内只弹一次；
-            - 设置页新增「账单页识别」开关（默认开）和「诊断日志」区：识别命中/未命中的页面类名与原文摘录都在里面，可一键复制回传修规则；
-            - 通知通道、确认窗、Scheme 入账、「已记账」通知与 v1.0.0 相同。
+            - 取文改反射式：凡类名含 WebView/XWeb 的控件（XWeb、腾讯 TBS、UC 内核、支付宝 H5 容器内层都覆盖），一律反射调 evaluateJavascript 取页面文本，JS 回调一到立刻解析触发，不再只认系统 WebView；
+            - 扫描窗口拉长：页面打开后 0.6/2/4/7/10 秒多次补扫（H5 加载慢），每次都重新取文，命中即停；
+            - 诊断日志补强：疑似页面会记下 WebView 的实际地址（URL）、JS 返回长度或报错原因、页面 intent 参数，未命中时能分清是「没找到 WebView」「JS 返回空」还是「JS 报错」；
+            - 通知通道、去重、确认窗、设置开关与 1.0.1 相同。
 
             作用域：微信、支付宝。入账前请在小星「设置 → 扩展功能」开启 URL Scheme。
 
-            ⚠️ 未真机验证：账单页文案格式按常见账单页写的规则，微信/支付宝实际页面需真机各打开一笔核对；如未命中，请在设置页复制诊断日志回传（里面有页面类名与原文）。
+            ⚠️ 未真机验证：请先验微信账单详情页打开一笔旧账单能不能弹确认窗；若仍未命中，把设置页「诊断日志」复制回传——新版日志里有 URL 与 JS 返回情况，照着继续修。
+
           files: dist/*.apk
