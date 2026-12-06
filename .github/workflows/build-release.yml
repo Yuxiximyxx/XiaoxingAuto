@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.10-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.11-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.10-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.11-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,19 +68,18 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.10
-          name: XiaoxingAuto 1.0.10 — 同步探针加固（双入口+首轮立即）+ 未校验账户明示 + 通知字段入日志 + 设置页沉浸重做
+          tag_name: v1.0.11
+          name: XiaoxingAuto 1.0.11 — 通知图标换 ¥ + 自检改诚实口径 + 探针加 LSPosed 铁证通道
           body: |
-            ## 小星自动记账 1.0.10
+            ## 小星自动记账 1.0.11
 
-            按 v1.0.9 真机三报修：
+            按 v1.0.10 真机反馈修三项：
 
-            - **同步探针加固（头号）**：v1.0.9 的导出日志里仍没有任何 [sync] 痕迹。端到端审计结论：HookEntry 对小星的分发、Provider 的 authority/URI/方法名与 manifest 逐字一致（不是回港适配对不上）；薄弱点是探针存活只有 Application.attach 单入口 + 一条全静默的日志通道，装载/投递失败都无痕。本版：新增 Activity 首帧存活探针作第二入口（打开小星必然经过），同步首轮改为立即执行先留痕，DiagLog 与心跳的投递失败都写明异常、不再静默；设置页同步状态下方加一行原始事实「探针心跳：有 · 最近时刻 / 无（从未收到）」。
-            - **未校验账户明示**：同步没成功时选的账户（如种子名「储蓄卡」——那是分组名不是账户）投给小星必然预选不上、弹「请选择账户」。确认窗里所选账户未经小星同步校验时，记账按钮上方加一行小字明示：名字须与小星内一模一样，对不上小星会让你重新选账户。
-            - **实况通知字段入日志**：[notify] 日志改为打印实际设置的字段值（title=类型、contentInfo=金额、shortCriticalText=「类型 ¥金额」、正文、subText），真机对胶囊构图有疑问时可逐字核对。说明：平台胶囊的最终构图（图标位等）由 MagicOS 决定，代码侧只能把字段发全。
-            - **设置页按规范重做**：背景满铺到系统栏之下（根背景与窗口背景同刷 miuix surface、顶栏透明），不再有异色实色带；自检结果改卡内行内文字，不再用长 Toast 浮窗压住下一节标题；页首简介瘦身、使用说明整卡默认折叠、磁贴说明压成一行。
+            - **实况通知图标换 ¥**：通知 smallIcon 从书本图标换成人民币符号（¥ 字形矢量图）——灵动胶囊左侧的图标位显示的就是这张图，换成 ¥ 一眼知道是记账提醒。普通通知与实况通知两条路径都换。
+            - **Scheme 自检改诚实口径**：旧版拿清单第一个账户发 0.01 自检，同步没成功时那是种子名（如「储蓄卡」——分组名不是账户），小星只会弹「请选择账户」，自检形同虚设。本版：账户从未同步成功时，自检按钮不发投递，直接在卡内报「账户未同步，自检无法进行——先让同步跑通」；同步成功后自检才可用，且用同步回来的真实账户名发 0.01 自检（预填页应能预选上该账户）。
+            - **同步探针加铁证通道**：v1.0.10 的双入口 + 心跳在真机导出日志里仍无任何 [sync] 行。本版给探针加一条无条件通道：install 调起、存活确认（attach / 首个页面）、每一轮同步的 stage 结果（开始/成功读到几个账户/失败卡在 class/box/query/fields/send 哪一环）同时直写 LSPosed 日志（XposedBridge.log，前缀「XiaoxingAuto[探针铁证]」），不经任何 Provider 投递链。同步逻辑本身没动，只加取证。
 
-            作用域：微信、支付宝、小星记账（只读）。装后请强停小星再打开一次，回设置页看「探针心跳」一行与 [sync] 日志。
+            作用域：微信、支付宝、小星记账（只读）。
 
-            ⚠️ 未真机验证：请验——①打开小星后设置页应出现「探针心跳：有」，导出日志应有 [sync] 存活确认/尝试行；同步成功后分组里出现真实银行卡、确认窗不再显示未校验提示；②记一笔：小星预填页应能预选上账户（同步后选真实卡时）；③实况通知与 [notify] 日志字段对得上。有问题把诊断日志文件发回来。
+            ⚠️ 未真机验证：请验——①装后强停小星再打开一次，然后导一份 **LSPosed 模块日志**发回来：里面应有「XiaoxingAuto[探针铁证]」开头的行；有行 = hook 在小星进程里跑了且能看到卡在哪一环，一行都没有 = hook 根本没在这个进程执行（与同步逻辑无关，是入口/作用域/进程重启层面的事）。②同步跑通后回设置页点自检，应能用真实账户发出、且小星预填页预选上账户；未同步时点自检应直接报「账户未同步」。③记一笔看灵动胶囊左侧图标是否变成 ¥。
           files: dist/*.apk

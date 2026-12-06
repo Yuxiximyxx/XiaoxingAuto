@@ -73,6 +73,7 @@ object XiaoxingAccountSync {
         if (lpparam.packageName != PKG) return
         // 只在小星主进程读：账户数据是全进程一份，子进程重复读只会多同步几次
         if (lpparam.processName != lpparam.packageName) return
+        trace("探针 install 已被调起（小星主进程），开始装载存活探针与同步")
         lpClassLoader = lpparam.classLoader
         try {
             XposedHelpers.findAndHookMethod(
@@ -84,6 +85,7 @@ object XiaoxingAccountSync {
                         // 写 XposedBridge，设置页导出的日志里看不到，
                         // 探针跑没跑起来无从判断）。
                         DiagLog.log(app, "sync", "小星进程探针已挂载，账户同步与落账回查排队中")
+                        trace("探针存活确认：Application.attach 已触发，账户同步与落账回查排队中")
                         scheduleAttempts(app)
                     }
                 },
@@ -113,6 +115,7 @@ object XiaoxingAccountSync {
                                 app, "sync",
                                 "探针存活确认：小星进程首个页面 ${activity.javaClass.name} 已起来",
                             )
+                            trace("探针存活确认：小星进程首个页面 ${activity.javaClass.name} 已起来")
                             scheduleAttempts(app)
                         } catch (t: Throwable) {
                             // 存活探针出岔子绝不波及小星页面本身
@@ -148,6 +151,7 @@ object XiaoxingAccountSync {
                 } catch (t: Throwable) {
                     // 兜底：尝试本身出任何岔子都不许波及小星进程
                     DiagLog.log(app, "sync", "第 ${round + 1} 轮尝试异常（已放行）: $t")
+                    trace("第 ${round + 1} 轮尝试异常（已放行）: $t")
                 }
             }
             // 同步轮次之外再补两轮纯回查：用户点完记账才打开
@@ -173,21 +177,25 @@ object XiaoxingAccountSync {
         // 导出日志据此能区分「探针没跑起来」与「跑了卡在哪」。
         sendAttemptHeartbeat(app)
         DiagLog.log(app, "sync", "第 $round 轮同步尝试开始")
+        trace("第 $round 轮同步尝试开始")
         // 总开关门控（同步敲 Provider 读真配置：本线程是自己的
         // 后台线程，不在任何回调里，允许同步等）
         val config = fetchConfigBlocking(app)
         if (config != null && !config.enabled) {
             done.set(true)
             DiagLog.log(app, "sync", "总开关关闭，跳过账户同步")
+            trace("第 $round 轮结果：总开关关闭，跳过账户同步")
             return
         }
         when (val r = readAccounts(app)) {
             is ReadResult.Ok -> {
                 done.set(true)
+                trace("第 $round 轮结果：读取成功，${r.pairs.size} 个账户，准备送回模块")
                 sendAccounts(app, r.pairs)
             }
             is ReadResult.Fail -> {
                 DiagLog.log(app, "sync", "读取失败 stage=${r.stage}：${r.detail}")
+                trace("第 $round 轮结果：读取失败 stage=${r.stage}：${r.detail}")
                 if (last) sendFailure(app, r.stage)
             }
         }
@@ -603,8 +611,10 @@ object XiaoxingAccountSync {
             val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_ACCOUNTS, null, extras)
             DiagLog.log(app, "sync", "账户同步已送回模块：${pairs.size} 个账户")
+            trace("同步结果：已送回模块，${pairs.size} 个账户")
         } catch (t: Throwable) {
             DiagLog.log(app, "sync", "账户同步送回失败（send 环节）: $t")
+            trace("同步结果：送回失败 stage=send：$t")
             sendFailure(app, "send")
         }
     }
@@ -620,5 +630,25 @@ object XiaoxingAccountSync {
 
     private fun log(msg: String) {
         XposedBridge.log("XiaoxingAuto: $msg")
+    }
+
+    /**
+     * v1.0.11 探针铁证通道：存活确认与每一轮同步的 stage
+     * 结果**无条件直写 LSPosed 日志**（XposedBridge.log），
+     * 不经 DiagLog 的 Provider 投递链。背景：v1.0.9/v1.0.10
+     * 两轮真机导出日志里都没有任何 [sync] 行——DiagLog 本身
+     * 虽然也双写 XposedBridge，但为把证据链做死，本类在自家
+     * 代码路径上再直写一份：下次导一次 LSPosed 模块日志，
+     * 有这些行 = hook 确实在小星进程里跑了、且跑到了哪一
+     * 环；一行都没有 = hook 根本没在这个进程里执行（作用域
+     * 之外/进程没重启/入口没被调起），与同步逻辑本身无关。
+     * 本通道只加取证，不改任何同步行为。
+     */
+    private fun trace(msg: String) {
+        try {
+            XposedBridge.log("XiaoxingAuto[探针铁证]: $msg")
+        } catch (t: Throwable) {
+            // 非 hook 进程里写不了就算了，取证通道绝不反噬宿主
+        }
     }
 }

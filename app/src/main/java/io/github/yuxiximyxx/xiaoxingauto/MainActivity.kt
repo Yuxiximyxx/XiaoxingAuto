@@ -858,21 +858,39 @@ private fun SelfCheckSection(config: Config) {
     // 的 Toast 报结果，真机上那条浮窗会长时间压住下一节
     // 「诊断日志」标题——反馈留在卡里，不浮出页面。
     var resultMsg by remember { mutableStateOf<String?>(null) }
+    // v1.0.11 自检改诚实口径：旧版拿清单第一个账户（同步没
+    // 成功时就是种子名，如「储蓄卡」——分组名不是账户）发
+    // 0.01 投递，名字对不上、小星弹「请选择账户」，自检形同
+    // 虚设。本版：只有同步回来的真实账户才能发自检；从未
+    // 同步成功（没有任何 synced 分组）时按钮不投递、直接在
+    // 卡内说明白。
+    val syncedAccount = config.accountGroups.asSequence()
+        .filter { it.synced }
+        .flatMap { it.accounts.asSequence() }
+        .firstOrNull()
     Column(modifier = Modifier.padding(16.dp)) {
         Text(
-            text = "用清单里的第一个分类和第一个账户拉起一笔 0.01 元的测试账。先确认已在小星「设置 → 扩展功能」开启 URL Scheme；自检后去小星里找到这笔备注为【自检】的账（小星是预填页，要点保存才落账），确认无误后删掉它。",
+            text = if (syncedAccount != null) {
+                "用同步回来的真实账户「$syncedAccount」拉起一笔 0.01 元的测试账。先确认已在小星「设置 → 扩展功能」开启 URL Scheme；自检后去小星里找到这笔备注为【自检】的账（小星是预填页，要点保存才落账），确认无误后删掉它。"
+            } else {
+                "自检要用小星同步回来的真实账户发一笔 0.01 元测试账——账户还没同步成功，自检发不了（拿种子名发过去，小星只会弹「请选择账户」）。先打开小星一次让同步跑通，回来看账户区出现小星的分组后再自检。"
+            },
             fontSize = 14.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
         Spacer(modifier = Modifier.height(10.dp))
         Button(
             onClick = {
-                val pair = config.categories.firstOrNull()
-                val account = config.accounts.firstOrNull()
-                if (pair == null || account == null) {
-                    resultMsg = "先添加至少一个分类和一个账户再自检。"
+                if (syncedAccount == null) {
+                    resultMsg = "账户未同步，自检无法进行——先让同步跑通。"
                     return@Button
                 }
+                val pair = config.categories.firstOrNull()
+                if (pair == null) {
+                    resultMsg = "先添加至少一个分类再自检。"
+                    return@Button
+                }
+                val account = syncedAccount
                 val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                 val uri = Uri.Builder()
                     .scheme("xxjz")
@@ -888,7 +906,7 @@ private fun SelfCheckSection(config: Config) {
                     .build()
                 resultMsg = try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    "已发出自检请求，去小星里确认这笔 0.01 元账是否存在。"
+                    "已用同步账户「$account」发出自检请求，去小星里确认这笔 0.01 元账是否存在（预填页应已预选上这个账户）。"
                 } catch (t: Throwable) {
                     "拉起失败：未装小星记账，或小星的 URL Scheme 开关没开。"
                 }

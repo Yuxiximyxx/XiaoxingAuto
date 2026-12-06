@@ -184,7 +184,10 @@ object BookNotifier {
         // （通知标题行右侧的信息位）；胶囊位短文案是「类型
         // ¥金额」一串，空间太窄挤不下左右布局时至少信息齐全。
         val builder = Notification.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_book)
+            // v1.0.11（小乐点名）：smallIcon 换 ¥ 字形——胶囊
+            // 左侧图标位显示的就是这张图，旧的书本图标辨识度
+            // 不够，换成人民币符号一眼知道是记账提醒。
+            .setSmallIcon(R.drawable.ic_stat_yen)
             .setContentTitle(type)
             .setContentInfo("¥$amountText")
             .setContentText(text)
@@ -257,7 +260,7 @@ object BookNotifier {
         timeoutMs: Long,
     ): Notification {
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_book)
+            .setSmallIcon(R.drawable.ic_stat_yen)
             .setContentTitle(type)
             .setContentInfo("¥$amountText")
             .setContentText(text)
