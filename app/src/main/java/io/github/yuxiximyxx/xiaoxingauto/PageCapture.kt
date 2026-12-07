@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.TextView
 import de.robv.android.xposed.XposedHelpers
 import java.lang.reflect.InvocationHandler
@@ -91,6 +92,26 @@ import java.util.concurrent.ConcurrentHashMap
  * 页面判定双条件不变：类名关键词只是初筛（wallet/bill/
  * cashier/pay/trade/order/h5/webview…），最终以文本里同时
  * 有金额与账单语义为准，不绑死任何混淆类名。
+ *
+ * v1.0.16 的修法（小乐真机日志实证：2026-12-07 12:23 一笔
+ * 淘宝微信支付 ¥14.30，支付时段日志里零条微信侧 [page]
+ * 记录——微信钱包的原生支付成功页从没进过识别管线）：旧
+ * 扫描是「Activity resumed 后固定时刻补扫几次」的模型，
+ * 钱包支付页（com.tencent.mm.plugin.wallet 树）有两个先天
+ * 漏法：① 输密码/指纹页与成功页常是同一个 Activity 的
+ * 前后两个状态，成功状态在 resumed 之后才换上，固定补扫
+ * 容易全落在成功出现之前；② 用户在钱包页里停留久了才付
+ * 款，补扫窗口（15 秒）早过完。本版给微信钱包页加两道：
+ * - 扫描时刻拉长到 60 秒（0.6/2/4/7/10/15/25/40/60）；
+ * - 内容变化监视：给钱包页窗口挂 OnGlobalLayoutListener
+ *   （节流 2.5 秒、监视窗 90 秒），View 树一变就补扫一次
+ *   ——成功状态换上的那一刻必被扫到。命中/页面暂停/销毁
+ *   即摘监视。成功页的文本判定仍走 [BillPageParser] 对原
+ *   生文本的同一套门控（「支付成功/付款成功」语义 + ¥ 金
+ *   额 + 商户），命中后经 [PageCapture.onHit] 走与账单详
+ *   情页完全相同的确认窗全链与去重（进程内 1 小时页去重
+ *   + 落盘权威），同页同笔只弹一次；命中的钱包页类名写
+ *   [page] 日志备查。
  */
 object PageCapture {
 
@@ -103,8 +124,28 @@ object PageCapture {
     /** resumed 后的扫描时刻（毫秒）：H5 加载慢，多点补扫；v1.0.4 延长到 15 秒。 */
     private val SCAN_DELAYS_MS = longArrayOf(600, 2_000, 4_000, 7_000, 10_000, 15_000)
 
+    /**
+     * 微信钱包页的扫描时刻（v1.0.16）：拉长到 60 秒——钱包
+     * 页里输密码、验指纹、等结果都慢，成功状态常在 resumed
+     * 十几秒后才换上，普通页的 15 秒窗太短。
+     */
+    private val WALLET_SCAN_DELAYS_MS =
+        longArrayOf(600, 2_000, 4_000, 7_000, 10_000, 15_000, 25_000, 40_000, 60_000)
+
     /** JS 回调迟迟不回时，未命中日志的兜底落点（相对 resumed，须晚于最后一次扫描+一轮尝试链）。 */
     private const val MISS_FINALIZE_DELAY_MS = 19_000L
+
+    /** 钱包页的未命中兜底落点：须晚于钱包页最后一次扫描（60 秒）+一轮尝试链。 */
+    private const val WALLET_MISS_FINALIZE_DELAY_MS = 75_000L
+
+    /** 钱包页内容变化监视的节流间隔：布局变化再密，两次补扫至少隔这么久。 */
+    private const val WALLET_WATCH_THROTTLE_MS = 2_500L
+
+    /** 钱包页内容变化监视的总时长：resumed 后超过这个时长还没命中就摘监视，防长驻页面白耗。 */
+    private const val WALLET_WATCH_WINDOW_MS = 90_000L
+
+    /** 微信钱包/支付 Activity 的类名前缀（v1.0.16）：命中即按钱包页待遇（长扫描窗+内容监视）。 */
+    private const val WECHAT_WALLET_PREFIX = "com.tencent.mm.plugin.wallet"
 
     /** 手动识别的结果收尾（相对点磁贴时刻）：须盖住一轮 JS 候选尝试链（单候选超时 3 秒）。 */
     private const val MANUAL_FINALIZE_DELAY_MS = 8_000L
@@ -240,6 +281,15 @@ object PageCapture {
         /** 是否有一条候选尝试链正在进行（防多次扫描重复发链）。 */
         var evalChainActive = false
 
+        /** 钱包页内容变化监视（v1.0.16）：挂在窗口 decorView 上的布局监听，非空表示监视中。 */
+        var watchListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+
+        /** 钱包页监视起点（毫秒）：超时摘监视用。 */
+        var watchStartAt: Long = 0L
+
+        /** 钱包页监视最近一次补扫时刻（毫秒）：节流用。 */
+        var lastWatchScanAt: Long = 0L
+
         /** 最近一次 JS 取文的结果描述，进未命中日志区分原因。 */
         var lastJsInfo: String = "没找到 WebView"
 
@@ -252,6 +302,9 @@ object PageCapture {
     }
 
     private val seenClasses = ConcurrentHashMap.newKeySet<String>()
+
+    /** 已记过「钱包页纳入监视」日志的类名（v1.0.16）：每类每进程只记一次，防刷屏。 */
+    private val walletLoggedClasses = ConcurrentHashMap.newKeySet<String>()
     private val states = WeakHashMap<Activity, ScanState>()
     private val pending = WeakHashMap<Activity, MutableList<Runnable>>()
     private val handler = Handler(Looper.getMainLooper())
@@ -271,9 +324,11 @@ object PageCapture {
 
                 override fun onActivityPaused(activity: Activity) {
                     pending.remove(activity)?.forEach { handler.removeCallbacks(it) }
+                    states[activity]?.let { stopWalletWatcher(activity, it) }
                 }
 
                 override fun onActivityDestroyed(activity: Activity) {
+                    states[activity]?.let { stopWalletWatcher(activity, it) }
                     states.remove(activity)
                     pending.remove(activity)
                 }
@@ -299,7 +354,15 @@ object PageCapture {
         if (source == Config.SOURCE_WECHAT && !config.wechatEnabled) return
         if (source == Config.SOURCE_ALIPAY && !config.alipayEnabled) return
         val lower = className.lowercase()
-        if (CLASS_KEYWORDS.none { lower.contains(it) }) return
+        // 微信钱包页（v1.0.16）：类名在 wallet 树里的不走普通
+        // 关键词初筛待遇——扫描窗拉长 + 挂内容变化监视（理由
+        // 见类头注释），命中的类名单独记一行备查。
+        val walletPage = source == Config.SOURCE_WECHAT &&
+            className.startsWith(WECHAT_WALLET_PREFIX, ignoreCase = true)
+        if (!walletPage && CLASS_KEYWORDS.none { lower.contains(it) }) return
+        if (walletPage && walletLoggedClasses.add(className)) {
+            DiagLog.log(activity, "page", "钱包页纳入监视：$className")
+        }
 
         val state = states.getOrPut(activity) { ScanState() }
         if (!state.extrasLogged) {
@@ -310,14 +373,18 @@ object PageCapture {
         val list = pending.getOrPut(activity) { ArrayList() }
         // 页面内容常异步渲染（H5 尤其慢）：多次补扫，任一次
         // 命中即停；触发与日志都有状态位去重，不会叠窗/刷屏。
-        SCAN_DELAYS_MS.forEachIndexed { idx, delay ->
-            val last = idx == SCAN_DELAYS_MS.lastIndex
+        val delays = if (walletPage) WALLET_SCAN_DELAYS_MS else SCAN_DELAYS_MS
+        delays.forEachIndexed { idx, delay ->
+            val last = idx == delays.lastIndex
             list.add(Runnable { scan(activity, source, state, last) }.also {
                 handler.postDelayed(it, delay)
             })
         }
+        if (walletPage) startWalletWatcher(activity, source, state)
         // 兜底：最后一次扫描已发出但 JS 回调一直没回，也要把
         // 未命中原因落进日志，别让这一页悄无声息地过去。
+        val finalizeDelay =
+            if (walletPage) WALLET_MISS_FINALIZE_DELAY_MS else MISS_FINALIZE_DELAY_MS
         list.add(Runnable {
             if (!state.triggered && !state.missLogged && state.finalScan) {
                 state.missLogged = true
@@ -329,7 +396,63 @@ object PageCapture {
                 )
                 onManualMiss(activity, state)
             }
-        }.also { handler.postDelayed(it, MISS_FINALIZE_DELAY_MS) })
+        }.also { handler.postDelayed(it, finalizeDelay) })
+    }
+
+    // ---------- 钱包页内容变化监视（v1.0.16） ----------
+
+    /**
+     * 给微信钱包页窗口挂布局变化监视：成功页常是同一
+     * Activity 在 resumed 之后换上的新状态（输密码 → 支付
+     * 成功），固定时刻补扫会整段错过；View 树一变（节流
+     * [WALLET_WATCH_THROTTLE_MS]）就补扫一次，成功状态出现
+     * 的那一刻必被扫到。监视窗 [WALLET_WATCH_WINDOW_MS]，
+     * 命中/暂停/销毁即摘（摘除在生命周期回调与 [onHit]）。
+     */
+    private fun startWalletWatcher(activity: Activity, source: String, state: ScanState) {
+        if (state.watchListener != null || state.triggered) return
+        val decor = try {
+            activity.window?.decorView
+        } catch (t: Throwable) {
+            null
+        } ?: return
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            if (state.triggered || activity.isFinishing || activity.isDestroyed) {
+                stopWalletWatcher(activity, state)
+                return@OnGlobalLayoutListener
+            }
+            val now = System.currentTimeMillis()
+            if (now - state.watchStartAt > WALLET_WATCH_WINDOW_MS) {
+                stopWalletWatcher(activity, state)
+                return@OnGlobalLayoutListener
+            }
+            if (now - state.lastWatchScanAt < WALLET_WATCH_THROTTLE_MS) {
+                return@OnGlobalLayoutListener
+            }
+            state.lastWatchScanAt = now
+            scan(activity, source, state, last = false)
+        }
+        state.watchListener = listener
+        state.watchStartAt = System.currentTimeMillis()
+        state.lastWatchScanAt = 0L
+        try {
+            decor.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        } catch (t: Throwable) {
+            // 挂不上只是少一道监视，长扫描窗还在，不影响主路径
+            state.watchListener = null
+        }
+    }
+
+    /** 摘掉钱包页监视（命中、页面暂停/销毁、监视窗超时都走这里，重复调无害）。 */
+    private fun stopWalletWatcher(activity: Activity, state: ScanState) {
+        val listener = state.watchListener ?: return
+        state.watchListener = null
+        try {
+            activity.window?.decorView?.viewTreeObserver
+                ?.removeOnGlobalLayoutListener(listener)
+        } catch (t: Throwable) {
+            // 窗口已销毁时移除失败无所谓，监听随窗口一起没了
+        }
     }
 
     /**
@@ -463,6 +586,7 @@ object PageCapture {
     private fun onHit(activity: Activity, source: String, state: ScanState, bill: ParsedBill) {
         if (state.triggered) return
         state.triggered = true
+        stopWalletWatcher(activity, state)
         val manual = state.manualPending
         state.manualPending = false
         val timeText = bill.timeMillis?.let {

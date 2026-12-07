@@ -68,8 +68,13 @@ object BookNotifier {
     private const val NOTIFICATION_ID = 8802
     private const val TIMEOUT_MS = 6000L
 
-    /** 实况形态保持时长：到点降级为普通通知收进通知栏。 */
-    private const val LIVE_DEMOTE_DELAY_MS = 6000L
+    /**
+     * 实况形态保持时长：到点降级为普通通知收进通知栏。
+     * v1.0.16 由 6 秒延长到 60 秒（小乐真机实证：记账后实况
+     * 通知确实发出了，但 6 秒就被自己降级收走，用户没赶上
+     * 看到、以为没显示）：60 秒内保持实况形态，之后照旧降级。
+     */
+    private const val LIVE_DEMOTE_DELAY_MS = 60_000L
 
     /** 降级后在通知栏里再停留的时长，之后自动消失（与旧版 6 秒自消的节奏衔接）。 */
     private const val DEMOTED_TIMEOUT_MS = 4000L
@@ -248,7 +253,10 @@ object BookNotifier {
                     NOTIFICATION_ID,
                     buildPlain(context, type, signed, text, subText, pi, DEMOTED_TIMEOUT_MS),
                 )
-                LogStore.append(context, "[notify] 实况通知已降级收进通知栏：$desc")
+                LogStore.append(
+                    context,
+                    "[notify] 实况通知已降级收进通知栏（实况停留 ${LIVE_DEMOTE_DELAY_MS / 1000} 秒）：$desc",
+                )
             } catch (t: Throwable) {
                 // 降级失败最多让实况多挂一会儿，用户可手动划掉，不打扰
             }

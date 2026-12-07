@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.15-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.16-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.15-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.16-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,24 +68,21 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.15
-          name: XiaoxingAuto 1.0.15 — 胶囊右侧带符号金额 + 账户选择手风琴 + 来源去向识别预选账户
+          tag_name: v1.0.16
+          name: XiaoxingAuto 1.0.16 — 微信支付成功页识别 + 实况通知停留延长到 60 秒
           body: |
-            ## 小星自动记账 1.0.15
+            ## 小星自动记账 1.0.16
 
-            三项改进（小乐点名）：
+            两项修复（小乐真机日志定案）：
 
-            ### 灵动胶囊/实况通知右侧只留带符号金额
+            ### 微信支付成功页识别
 
-            右侧字段（contentInfo 与 shortCriticalText）只放形如 +1.01 / -2.09 的带符号金额（两位小数、无 ¥、无其他文字）。符号规则：收入/借入/收款为 +，支出/借出/还款为 −，转账按付款侧呈现为 −。左侧类型保持不变，普通通知同口径。
+            旧账单页识别只盯 WebView/H5 账单详情页，微信钱包的原生支付成功页从没进过识别管线（2026-12-07 12:23 一笔淘宝微信支付 ¥14.30，支付时段日志里零条微信侧页面记录；这类支付也没有系统通知可抓，两通道全漏）。本版把微信钱包树（com.tencent.mm.plugin.wallet*）的 Activity 纳入监视：扫描时刻拉长到 60 秒，并给钱包页窗口挂内容变化监视（节流 2.5 秒、监视窗 90 秒）——成功页常是同一 Activity 在输密码后换上的新状态，View 树一变就补扫，成功状态出现那一刻即按原生文本同一套门控（「支付成功/付款成功」+ ¥ 金额 + 商户）生成账单，走现有确认弹窗全链，付款方式线索有则一并带上；与通知/账单详情页共用现有去重，同页同笔只弹一次。命中的钱包页类名写入 [page] 日志备查。
 
-            ### 记账弹窗账户选择默认收起、逐层展开
+            ### 实况通知停留延长
 
-            账户选择器改手风琴：默认只显示当前已选账户一行；点开后先列分组标题，点分组展开其账户（已选账户所在组默认展开），点账户即选中并收起。转账的转出/转入双选择器同此。
+            已记账实况通知此前只在岛上停留约 6 秒就被模块自己降级收进通知栏（03:02 那笔实况确实发出、promotable=true，但用户没赶上看到）。本版降级延迟延长到 60 秒：60 秒内保持实况形态，之后照旧降级收进通知栏，降级日志注明停留时长。
 
-            ### 账单来源去向识别 → 预选账户
+            验证方法：微信里付一笔小额（如扫码/淘宝微信支付），停留在支付成功页应弹记账确认窗；记账后看灵动胶囊/实况通知是否停留约一分钟再收进通知栏。
 
-            通知与账单页两通道解析付款/收款方式线索（零钱、零钱通、余额、余额宝、花呗、建设银行储蓄卡（1234）等）：归一化去掉卡号尾号括号后缀，别名映射零钱→微信钱包、余额→支付宝，其余与已同步账户名先精确后包含匹配。支出预选出账账户、收入预选入账账户，转账两端线索齐时两端都预选；无线索或匹配不上保持原默认账户。线索与命中账户写入诊断日志（[route] 前缀）。
-
-            验证方法：微信/支付宝各付一笔看胶囊右侧是否为带符号金额；账单页识别一笔带付款方式的账单（如花呗/某张储蓄卡），确认弹窗里账户应已预选为对应账户，展开账户选择器应为分组手风琴形态。
           files: dist/*.apk
