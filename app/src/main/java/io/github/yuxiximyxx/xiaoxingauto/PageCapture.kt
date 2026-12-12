@@ -147,6 +147,17 @@ object PageCapture {
     /** 微信钱包/支付 Activity 的类名前缀（v1.0.16）：命中即按钱包页待遇（长扫描窗+内容监视）。 */
     private const val WECHAT_WALLET_PREFIX = "com.tencent.mm.plugin.wallet"
 
+    /**
+     * 微信通用 fragment 宿主（v1.0.17）：扫码付款的成功状态
+     * 落在这个类里（2026-12-12 真机日志：BaseScanUI →
+     * RemittanceAdapterUI → RemittanceBusiUI →
+     * UIPageFragmentActivity → 商户小程序，成功页类名不含
+     * 任何初筛关键词、也不在 wallet 树下，从没进过识别管
+     * 线）。它是通用宿主、别的业务也用，放行后靠解析器的
+     * 金额 + 账单语义 + 列表页门控防误弹。
+     */
+    private const val WECHAT_FRAGMENT_HOST = "com.tencent.mm.framework.app.UIPageFragmentActivity"
+
     /** 手动识别的结果收尾（相对点磁贴时刻）：须盖住一轮 JS 候选尝试链（单候选超时 3 秒）。 */
     private const val MANUAL_FINALIZE_DELAY_MS = 8_000L
 
@@ -354,14 +365,22 @@ object PageCapture {
         if (source == Config.SOURCE_WECHAT && !config.wechatEnabled) return
         if (source == Config.SOURCE_ALIPAY && !config.alipayEnabled) return
         val lower = className.lowercase()
-        // 微信钱包页（v1.0.16）：类名在 wallet 树里的不走普通
-        // 关键词初筛待遇——扫描窗拉长 + 挂内容变化监视（理由
-        // 见类头注释），命中的类名单独记一行备查。
-        val walletPage = source == Config.SOURCE_WECHAT &&
-            className.startsWith(WECHAT_WALLET_PREFIX, ignoreCase = true)
+        // 微信支付流程页（v1.0.16 钱包树，v1.0.17 扩到扫码
+        // 付款链）：wallet 树、remittance 树（扫码/转账的
+        // RemittanceAdapterUI、RemittanceBusiUI 等）、以及承
+        // 载成功状态的通用 fragment 宿主，都不走普通关键词
+        // 初筛待遇——扫描窗拉长 + 挂内容变化监视（理由见类
+        // 头注释与 WECHAT_FRAGMENT_HOST），命中的类名单独记
+        // 一行备查。商户主页小程序跑在 appbrand 进程、模块
+        // 够不着，成功那一刻在主进程内识别是唯一机会。
+        val walletPage = source == Config.SOURCE_WECHAT && (
+            className.startsWith(WECHAT_WALLET_PREFIX, ignoreCase = true) ||
+                lower.contains("remittance") ||
+                className == WECHAT_FRAGMENT_HOST
+            )
         if (!walletPage && CLASS_KEYWORDS.none { lower.contains(it) }) return
         if (walletPage && walletLoggedClasses.add(className)) {
-            DiagLog.log(activity, "page", "钱包页纳入监视：$className")
+            DiagLog.log(activity, "page", "支付流程页纳入监视：$className")
         }
 
         val state = states.getOrPut(activity) { ScanState() }
