@@ -158,6 +158,11 @@ object PageCapture {
      */
     private const val WECHAT_FRAGMENT_HOST = "com.tencent.mm.framework.app.UIPageFragmentActivity"
 
+    /** 账单文本标记（v1.0.18）：appbrand 未命中日志/类名转储的落盘门槛。 */
+    private val BILL_MARKERS = listOf(
+        "交易", "支付", "付款", "账单", "收款", "退款", "金额", "¥", "￥",
+    )
+
     /** 手动识别的结果收尾（相对点磁贴时刻）：须盖住一轮 JS 候选尝试链（单候选超时 3 秒）。 */
     private const val MANUAL_FINALIZE_DELAY_MS = 8_000L
 
@@ -323,9 +328,21 @@ object PageCapture {
     @Volatile
     private var installed = false
 
-    fun install(app: Application, source: String) {
+    /**
+     * 本进程是微信 appbrand 子进程（v1.0.18）：商户小程序
+     * 的交易详情页在这里，页面 Activity 类名与账单无关、
+     * 内容在同一 Activity 内切换，所以不走类名初筛、挂内
+     * 容变化监视；但小程序页面五花八门，未命中日志只在
+     * 文本带账单标记（或用户点磁贴手动触发）时才落，防
+     * 把无关小程序的文本摘录写进日志。
+     */
+    @Volatile
+    private var appbrandMode = false
+
+    fun install(app: Application, source: String, appbrand: Boolean = false) {
         if (installed) return
         installed = true
+        appbrandMode = appbrand
         try {
             app.registerActivityLifecycleCallbacks(object :
                 Application.ActivityLifecycleCallbacks {
@@ -349,7 +366,7 @@ object PageCapture {
                 override fun onActivityStopped(a: Activity) {}
                 override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             })
-            DiagLog.log(app, "page", "账单页识别已装载（$source）")
+            DiagLog.log(app, "page", "账单页识别已装载（$source${if (appbrand) "·appbrand" else ""}）")
         } catch (t: Throwable) {
             DiagLog.log(app, "page", "账单页识别装载失败: $t")
         }
@@ -373,14 +390,14 @@ object PageCapture {
         // 头注释与 WECHAT_FRAGMENT_HOST），命中的类名单独记
         // 一行备查。商户主页小程序跑在 appbrand 进程、模块
         // 够不着，成功那一刻在主进程内识别是唯一机会。
-        val walletPage = source == Config.SOURCE_WECHAT && (
+        val walletPage = appbrandMode || (source == Config.SOURCE_WECHAT && (
             className.startsWith(WECHAT_WALLET_PREFIX, ignoreCase = true) ||
                 lower.contains("remittance") ||
                 className == WECHAT_FRAGMENT_HOST
-            )
+            ))
         if (!walletPage && CLASS_KEYWORDS.none { lower.contains(it) }) return
         if (walletPage && walletLoggedClasses.add(className)) {
-            DiagLog.log(activity, "page", "支付流程页纳入监视：$className")
+            DiagLog.log(activity, "page", "${if (appbrandMode) "小程序页" else "支付流程页"}纳入监视：$className")
         }
 
         val state = states.getOrPut(activity) { ScanState() }
@@ -412,6 +429,7 @@ object PageCapture {
                     "扫描结束仍未命中；JS 取文：${state.lastJsInfo}",
                     emptyList(),
                     state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+                    force = state.manualPending,
                 )
                 onManualMiss(activity, state)
             }
@@ -520,6 +538,7 @@ object PageCapture {
                         "手动识别扫描结束仍未命中；JS 取文：${state.lastJsInfo}",
                         emptyList(),
                         state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+                        force = true,
                     )
                 }
                 toast(activity, "未检测到账单页")
@@ -568,14 +587,18 @@ object PageCapture {
         if (state.triggered) return
         if (activity.isFinishing || activity.isDestroyed) return
         if (last) state.finalScan = true
-        if (!state.treeDumpLogged) {
-            state.treeDumpLogged = true
-            dumpViewTreeClasses(activity)
-        }
         val items = ArrayList<TextItem>()
         val webCandidates = ArrayList<View>()
         for (root in allWindowRoots(activity)) {
             collect(root, items, webCandidates, intArrayOf(4000))
+        }
+        // appbrand 里无关小程序页不转储类名：文本带账单标记
+        // 或用户手动触发时才转储（诊断价值只在这两种情形）。
+        if (!state.treeDumpLogged &&
+            (!appbrandMode || state.manualPending || hasBillMarker(items))
+        ) {
+            state.treeDumpLogged = true
+            dumpViewTreeClasses(activity)
         }
         val outcome = BillPageParser.parse(items)
         if (outcome.bill != null) {
@@ -597,6 +620,7 @@ object PageCapture {
                 "${outcome.reason}$detailSuffix；JS 取文：${state.lastJsInfo}",
                 items,
                 state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+                force = state.manualPending,
             )
             onManualMiss(activity, state)
         }
@@ -645,14 +669,25 @@ object PageCapture {
      * JS 逐源解析全败时传最长源原文，打前 600 字）；否则用
      * 原生文本行拼摘录（前 400 字）。
      */
+    /** 文本是否带账单标记（appbrand 未命中日志的落盘门槛，v1.0.18）。 */
+    private fun hasBillMarker(items: List<TextItem>): Boolean =
+        items.any { item -> BILL_MARKERS.any { item.text.contains(it) } }
+
     private fun logMiss(
         activity: Activity,
         reason: String,
         items: List<TextItem>,
         excerptOverride: String? = null,
+        force: Boolean = false,
     ) {
         val excerpt = excerptOverride?.replace('\n', ' ')?.take(600)
             ?: items.joinToString(" | ") { it.text.trim() }.take(400)
+        // appbrand 自动轮：无关小程序页的未命中不落日志，
+        // 免得把别人的页面文本摘录写进诊断日志；手动触发
+        // （用户明确在账单页点磁贴）与带账单标记的照常落。
+        if (appbrandMode && !force &&
+            BILL_MARKERS.none { excerpt.contains(it) }
+        ) return
         DiagLog.log(
             activity, "page-miss",
             "${activity.javaClass.name} 未命中：$reason；原文摘录：$excerpt",
@@ -912,6 +947,7 @@ object PageCapture {
             "$reason；JS 取文：${state.lastJsInfo}",
             items,
             state.lastSourceExcerpt.takeIf { it.isNotBlank() },
+            force = state.manualPending,
         )
         onManualMiss(activity, state)
     }

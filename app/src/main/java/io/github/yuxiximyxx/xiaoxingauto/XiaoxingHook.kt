@@ -48,13 +48,18 @@ object XiaoxingHook {
             "com.eg.android.AlipayGphone" -> Config.SOURCE_ALIPAY
             else -> return
         }
-        // 只在主进程装：微信/支付宝的支付通知与账单页都在主
-        // 进程，子进程（:push 等）装了只会徒增开销与重复触发。
-        if (lpparam.processName != lpparam.packageName) return
-        installInternal(source)
+        // 主进程全装；微信 appbrand 子进程只装账单页识别
+        // （v1.0.18，小乐拍板走第二条路）：扫码付给商户后
+        // 的交易详情页是商户小程序，跑在 :appbrand* 进程，
+        // 主进程的扫描与磁贴都够不着。其余子进程（:push
+        // 等）仍不装，徒增开销与重复触发。
+        val appbrand = source == Config.SOURCE_WECHAT &&
+            lpparam.processName.startsWith("com.tencent.mm:appbrand")
+        if (lpparam.processName != lpparam.packageName && !appbrand) return
+        installInternal(source, appbrand)
     }
 
-    private fun installInternal(source: String) {
+    private fun installInternal(source: String, appbrand: Boolean = false) {
         // 进程起来先异步把配置缓存热上，并装账单页识别
         try {
             XposedHelpers.findAndHookMethod(
@@ -65,7 +70,7 @@ object XiaoxingHook {
                         ConfigStore.refreshAsync(ctx)
                         (param.thisObject as? Application)?.let { app ->
                             HostForeground.install(app)
-                            PageCapture.install(app, source)
+                            PageCapture.install(app, source, appbrand)
                             registerManualScanReceiver(app, source)
                         }
                     }
@@ -75,6 +80,11 @@ object XiaoxingHook {
             log("attach hook 失败: $t")
         }
 
+        // appbrand 子进程不发支付通知，只做账单页识别。
+        if (appbrand) {
+            log("已装载（$source·appbrand），仅账单页识别")
+            return
+        }
         val hook = object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 try {
