@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.18-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.19-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.18-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.19-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,21 +68,13 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.18
-          name: XiaoxingAuto 1.0.18 — 商户小程序账单页识别（appbrand 子进程扫描）
+          tag_name: v1.0.19
+          name: XiaoxingAuto 1.0.19 — 转账收款页识别（年月正则误杀金额修复）
           body: |
-            ## 小星自动记账 1.0.18
+            ## 小星自动记账 1.0.19
 
-            走第二条路（小乐 2026-12-12 拍板）：直接识别商户小程序里的交易详情页，不只靠支付成功那一刻。
-
-            ### 改动
-
-            - 模块放行进微信 appbrand 子进程（:appbrand*），只装账单页识别，不装通知 hook；其余子进程仍不装。
-            - 小程序页不走类名初筛，按长扫描窗 + 内容变化监视扫描（小程序内切页不换 Activity，靠内容变化补扫）；文本判定仍走同一套解析门控（金额 + 账单语义 + 列表页门控）。
-            - 控制中心「账单识别」磁贴在小程序账单页也能触发：接收器同样注册在 appbrand 进程，前台守门不变。
-            - 无关小程序页的未命中不落诊断日志（文本带交易/支付/账单等标记、或手动触发时才落），不把无关页面文本写进日志。
-            - v1.0.17 的支付成功页监视（remittance 链 + UIPageFragmentActivity）保留，两条路并行，去重共用。
-
-            验证方法：不用付款。打开之前那张商户小程序交易详情页，停几秒看是否弹记账确认窗；没弹就下拉控制中心点「账单识别」磁贴；还不行导出诊断日志，看 appbrand 的 [page-tree]/[page-miss]——能看到小程序文本到底在不在原生 View 树里。
+            - 修复转账收款记不了账：年月排除正则把「+1000.00」误杀成年月，账单详情页 inner 源无金额、手动磁贴同样失败（2026-12-13 真机日志定案）。点分年月只认真年月（19/20 开头、月份 01-12）且前面无 +/-/¥。
+            - 语义词表加「已收款/存入零钱/转账时间/收款时间/转账单号」，商户合理性排除「你已收款」类状态文案。
+            - 未真机验证。
 
           files: dist/*.apk

@@ -86,6 +86,7 @@ object BillPageParser {
         "支付方式", "付款方式", "当前状态", "交易状态", "收款方",
         "账单详情", "交易详情", "交易成功", "支付成功", "付款成功",
         "收款成功", "交易创建", "商品说明", "付款给", "转账给",
+        "已收款", "存入零钱", "转账时间", "收款时间", "转账单号",
     )
     private val LIST_MARKERS = listOf(
         "筛选", "本月支出", "本月收入", "全部账单", "账单统计", "收支统计", "账单月份",
@@ -124,6 +125,7 @@ object BillPageParser {
         "全部", "更多", "详情", "删除账单", "对此账单有疑问",
         "应付", "实付", "合计", "总计", "应付金额", "实付金额",
         "微信支付", "支付宝支付", "财付通", "全称",
+        "你已收款", "已收款", "资金已存入零钱", "零钱余额",
     )
 
     private val AMOUNT_TOKEN = Regex("""([+-])?\s*[¥￥]?\s*(\d[\d,]*\.\d{2}|\d[\d,]*)\s*元?""")
@@ -146,10 +148,13 @@ object BillPageParser {
      * 年月片段（2026-12 / 2026.12）：只用来圈定金额排除范围。
      * 「2026-12」的连字符曾被金额正则当成负号、把 12.00 认成
      * 主金额；点分形态前面带 ¥ 时是真金额，不排除。
+     * 点分形态只认真年月（19/20 开头、月份 01–12）且前面
+     * 无 +/-/¥：旧版 \d{4}\.\d{1,2} 把转账收款「+1000.00」
+     * 误杀成年月（2026-12-13 真机日志定案，inner 源无金额）。
      */
     private val YEAR_MONTH_PATTERNS = listOf(
         Regex("""\d{4}[-/]\d{1,2}"""),
-        Regex("""(?<![¥￥])\d{4}\.\d{1,2}(?!\d)"""),
+        Regex("""(?<![¥￥+\-])(?:19|20)\d{2}\.(?:0[1-9]|1[0-2])(?!\d)"""),
     )
     /** 总额类标签：候选所在行带这些词时多半是应还总额/额度类次级金额，主金额挑选时降级。 */
     private val TOTAL_LABELS = listOf(
@@ -305,7 +310,8 @@ object BillPageParser {
         // 列表页门控（v1.0.7）：只数强候选；只有一个带符号
         // 金额且有交易单号/订单号语义的页面是详情页，强制放行
         val signedCount = candidates.count { it.sign != null }
-        val hasOrderSemantic = joined.contains("交易单号") || joined.contains("订单号")
+        val hasOrderSemantic = joined.contains("交易单号") || joined.contains("订单号") ||
+            joined.contains("转账单号")
         val forceDetail = signedCount == 1 && hasOrderSemantic
         val listMarkerHit = LIST_MARKERS.any { joined.contains(it) }
         if (!forceDetail && (strongCount >= 4 || (listMarkerHit && strongCount >= 3))) {
