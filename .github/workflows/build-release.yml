@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/XiaoxingAuto-1.0.19-release.apk
+          cp "$SRC" dist/XiaoxingAuto-1.0.20-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.19-release.apk
+          "$SDK/apksigner" verify --print-certs dist/XiaoxingAuto-1.0.20-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,13 +68,14 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.19
-          name: XiaoxingAuto 1.0.19 — 转账收款页识别（年月正则误杀金额修复）
+          tag_name: v1.0.20
+          name: XiaoxingAuto 1.0.20 — 小星分类同步（账户+分类同轮只读同步）
           body: |
-            ## 小星自动记账 1.0.19
+            ## 小星自动记账 1.0.20
 
-            - 修复转账收款记不了账：年月排除正则把「+1000.00」误杀成年月，账单详情页 inner 源无金额、手动磁贴同样失败（2026-12-13 真机日志定案）。点分年月只认真年月（19/20 开头、月份 01-12）且前面无 +/-/¥。
-            - 语义词表加「已收款/存入零钱/转账时间/收款时间/转账单号」，商户合理性排除「你已收款」类状态文案。
-            - 未真机验证。
+            - 新增小星分类同步：打开小星时在它进程内只读读真实分类树（候选实体逐个试，读通转储前 3 条全字段进诊断日志；候选全灭时从账目关系字段反推类名并留转储），与账户同轮同 payload 送回；模块侧与现有分类取并集（只追加缺失对、不删手改分类，收入/支出分别合并），自建收入分类（如「生活费」）确认窗应能搜到。
+            - 父级未知时大类小类同名兜底；收支方向映射不确定时双向都收并在日志标注原始值。
+            - 账户完整性排查：isDeleted 兼容数值型标记、单条提取异常只跳过该条不再整轮报废；诊断日志加同步完整性行（账户原始/删除过滤/无名/异常计数、分类总数与收入/支出对数），可对账。
+            - 未真机验证：装后打开小星触发同步，再看确认窗搜自建分类；若分类没同步到，导出诊断日志看 [sync] 完整性行与分类转储。
 
           files: dist/*.apk

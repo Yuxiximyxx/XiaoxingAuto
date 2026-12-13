@@ -196,9 +196,31 @@ object XiaoxingAccountSync {
         }
         when (val r = readAccounts(app)) {
             is ReadResult.Ok -> {
-                trace("第 $round 轮结果：读取成功，${r.pairs.size} 个账户，准备送回模块")
-                if (sendAccounts(app, r.pairs)) {
-                    done.set(true)
+                // 分类与账户同轮读、同 payload 送回；分类读
+                // 不通不拖累账户（payload 里分类为空、模块侧
+                // 不动现有分类），但不置 done——下一轮再试
+                // 分类（加固解密/ObjectBox 初始化可能还没
+                // 完成），最后一轮仍不通就带着探针转储收尾，
+                // 靠导出日志定实体类名。
+                val cats = readCategories(app)
+                val completeness =
+                    "同步完整性：账户 ${r.pairs.size} 个（原始 ${r.rawCount} 条，" +
+                        "删除过滤 ${r.deletedCount}，无名跳过 ${r.namelessCount}，" +
+                        "异常跳过 ${r.errorCount}）；分类共 " +
+                        "${cats.expense.size + cats.income.size} 对" +
+                        "（收入 ${cats.income.size} 对/支出 ${cats.expense.size} 对，" +
+                        "实体 ${cats.entityClass}，原始 ${cats.rawCount} 条，" +
+                        "删除过滤 ${cats.deletedCount}）" +
+                        if (cats.note.isNotBlank()) "；${cats.note}" else ""
+                DiagLog.log(app, "sync", completeness)
+                trace("第 $round 轮结果：读取成功，$completeness，准备送回模块")
+                val categoriesOk = cats.expense.isNotEmpty() || cats.income.isNotEmpty()
+                if (sendSyncPayload(app, r.pairs, cats)) {
+                    if (categoriesOk || last) {
+                        done.set(true)
+                    } else {
+                        trace("第 $round 轮结果：账户已送回但分类未读通，下一轮重试分类")
+                    }
                 } else if (last) {
                     // 最后一轮三通道仍全灭：把 send 环节报回去记状态
                     sendFailure(app, "send")
@@ -380,7 +402,15 @@ object XiaoxingAccountSync {
     // ---------- 读取（全反射，每步都是一个 stage） ----------
 
     private sealed class ReadResult {
-        data class Ok(val pairs: List<Pair<String, String>>) : ReadResult()
+        /** [pairs] 是送回的（分组, 账户名）；其余计数供完整性行对账（原始=送回+删除+无名+异常）。 */
+        data class Ok(
+            val pairs: List<Pair<String, String>>,
+            val rawCount: Int,
+            val deletedCount: Int,
+            val namelessCount: Int,
+            val errorCount: Int,
+        ) : ReadResult()
+
         data class Fail(val stage: String, val detail: String) : ReadResult()
     }
 
@@ -451,23 +481,47 @@ object XiaoxingAccountSync {
 
         val extractor = FieldExtractor(app)
         val rows = ArrayList<Triple<Long, String, String>>()
+        var deleted = 0
+        var nameless = 0
+        var errors = 0
         for (entity in raw) {
-            if (entity == null) continue
+            if (entity == null) {
+                errors++
+                continue
+            }
             try {
-                if (extractor.isDeleted(entity)) continue
+                if (extractor.isDeleted(entity)) {
+                    deleted++
+                    continue
+                }
                 val name = extractor.accountName(entity)
-                if (name.isNullOrBlank()) continue
+                if (name.isNullOrBlank()) {
+                    nameless++
+                    continue
+                }
                 rows.add(Triple(extractor.orderOf(entity), extractor.groupOf(entity), name))
             } catch (t: Throwable) {
-                return ReadResult.Fail("fields", "字段提取抛异常: $t")
+                // 单条坏数据只跳过这一条并计数，不再整轮报废
+                // （旧口径一条抛异常全清单陪葬，也是「账户不
+                // 全」的一个嫌疑）；计数进完整性行对账。
+                errors++
+                DiagLog.log(app, "sync", "账户字段提取单条异常（已跳过）: $t")
             }
         }
         if (rows.isEmpty()) {
             return ReadResult.Fail("fields", "读到 ${raw.size} 条但没提取出任何账户名（见字段转储）")
         }
         val sorted = rows.sortedBy { it.first }
-        DiagLog.log(app, "sync", "读到 ${sorted.size} 个账户，分组=${sorted.map { it.second }.distinct()}")
-        return ReadResult.Ok(sorted.map { it.second to it.third })
+        val groupCounts = sorted.groupingBy { it.second }.eachCount()
+        DiagLog.log(
+            app, "sync",
+            "读到 ${sorted.size} 个账户（原始 ${raw.size} 条，删除过滤 $deleted，" +
+                "无名跳过 $nameless，异常跳过 $errors），各组计数=$groupCounts",
+        )
+        return ReadResult.Ok(
+            sorted.map { it.second to it.third },
+            raw.size, deleted, nameless, errors,
+        )
     }
 
     private fun dumpFields(entity: Any): String {
@@ -549,12 +603,20 @@ object XiaoxingAccountSync {
 
         fun isDeleted(entity: Any): Boolean {
             val fields = fieldsOf(entity.javaClass)
-            for (n in listOf("isDelete", "isDeleted", "deleted")) {
+            for (n in listOf("isDelete", "isDeleted", "deleted", "deleteFlag")) {
                 val f = fields[n] ?: continue
                 val v = runCatching { f.get(entity) }.getOrNull()
+                // 布尔与数值型（0/1）都认：只认 Boolean 时数
+                // 值型删除标记会漏过滤、把已删条目同步回来。
                 if (v == true) return true
+                if (v is Number && v.toInt() != 0) return true
             }
             return false
+        }
+
+        fun idOf(entity: Any): Long {
+            val f = fieldsOf(entity.javaClass)["id"] ?: return 0L
+            return (runCatching { f.get(entity) }.getOrNull() as? Number)?.toLong() ?: 0L
         }
 
         fun orderOf(entity: Any): Long {
@@ -653,6 +715,372 @@ object XiaoxingAccountSync {
         }
     }
 
+    // ---------- 分类同步（只读，与账户同轮同 payload） ----------
+
+    /**
+     * 分类实体候选（类名未知，按合理命名逐个试）：账户/账目
+     * 实体类名未混淆（AccountEntity/DetailEntity 实证），分
+     * 类大概率同风格。全部读不通时走 [probeDetailRelations]
+     * 从账目的关系字段反推真实类名，并把转储留在诊断日志
+     * 里定案——不猜、不宣称已修。
+     */
+    private val CATEGORY_ENTITY_CANDIDATES = listOf(
+        "com.cxincx.xxjz.entity.CategoryEntity",
+        "com.cxincx.xxjz.entity.ClassifyEntity",
+        "com.cxincx.xxjz.entity.CategoryTypeEntity",
+        "com.cxincx.xxjz.entity.IncomeCategoryEntity",
+        "com.cxincx.xxjz.entity.ExpenseCategoryEntity",
+        "com.cxincx.xxjz.entity.BillCategoryEntity",
+        "com.cxincx.xxjz.entity.DetailCategoryEntity",
+        "com.cxincx.xxjz.entity.Category",
+        "com.cxincx.xxjz.entity.TypeEntity",
+        "com.cxincx.xxjz.entity.BillTypeEntity",
+        "com.cxincx.xxjz.entity.DetailTypeEntity",
+        "com.cxincx.xxjz.entity.Classify",
+    )
+
+    /** 一轮分类读取结果：收入/支出分类对 + 对账计数；读不通时两表为空、[note] 说明卡点。 */
+    private class CategoryResult(
+        val expense: List<Pair<String, String>>,
+        val income: List<Pair<String, String>>,
+        val entityClass: String,
+        val rawCount: Int,
+        val deletedCount: Int,
+        val note: String,
+    )
+
+    private fun emptyCategories(note: String) =
+        CategoryResult(emptyList(), emptyList(), "未定位", 0, 0, note)
+
+    /**
+     * 读小星真实分类树（只读）：候选实体逐个试，第一个读
+     * 通且提取出名字的胜出并转储前 3 条全字段；候选全灭
+     * 再从 DetailEntity 的 ToOne 关系反推（账目必然关联分
+     * 类，关系目标类就是分类实体或其近亲）。任何异常只让
+     * 本轮分类为空，绝不波及账户同步与小星进程。
+     */
+    private fun readCategories(app: Application): CategoryResult {
+        return try {
+            val extractor = FieldExtractor(app)
+            for (candidate in CATEGORY_ENTITY_CANDIDATES) {
+                val clazz = loadClass(app, candidate)
+                if (clazz == null) {
+                    DiagLog.log(app, "sync", "分类候选 $candidate：类未找到")
+                    continue
+                }
+                extractCategories(app, clazz, extractor)?.let { return it }
+            }
+            for (clazz in probeDetailRelations(app)) {
+                extractCategories(app, clazz, extractor)?.let { return it }
+            }
+            val note = "分类实体所有候选都读不通（逐候选结果与 DetailEntity 转储见上方日志）"
+            DiagLog.log(app, "sync", note)
+            trace(note)
+            emptyCategories(note)
+        } catch (t: Throwable) {
+            DiagLog.log(app, "sync", "分类读取异常（已放行，账户同步不受影响）: $t")
+            emptyCategories("分类读取异常: $t")
+        }
+    }
+
+    /**
+     * 探针：转储 DetailEntity 首条全字段，并逐个打开它的
+     * ToOne 关系看目标类（分类/账户/账本都在其中）。返回
+     * 值得当分类实体再试的目标类（排除账户与账本本身）；
+     * 转储本身就是定类名的证据，候选全灭时靠它。
+     */
+    private fun probeDetailRelations(app: Application): List<Class<*>> {
+        val discovered = ArrayList<Class<*>>()
+        try {
+            val detailClass = loadClass(app, DETAIL_ENTITY_CLASS)
+            if (detailClass == null) {
+                DiagLog.log(app, "sync", "分类探针：$DETAIL_ENTITY_CLASS 未找到，无从反推")
+                return discovered
+            }
+            val raw = queryAll(app, detailClass)
+            val first = raw?.firstOrNull { it != null }
+            if (first == null) {
+                DiagLog.log(app, "sync", "分类探针：DetailEntity 无账目行可转储（新账本可能为空）")
+                return discovered
+            }
+            DiagLog.log(app, "sync", "分类探针 DetailEntity 字段转储：${dumpFields(first)}")
+            for ((fieldName, f) in fieldsOf(first.javaClass)) {
+                if (!f.type.name.endsWith("ToOne")) continue
+                val rel = runCatching { f.get(first) }.getOrNull() ?: continue
+                val target = runCatching { invokeNoArg(rel, listOf("getTarget")) }.getOrNull()
+                val targetId = (runCatching { invokeNoArg(rel, listOf("getTargetId")) }
+                    .getOrNull() as? Number)?.toLong()
+                if (target == null) {
+                    DiagLog.log(
+                        app, "sync",
+                        "分类探针关系字段 $fieldName：目标为空（targetId=$targetId）",
+                    )
+                    continue
+                }
+                DiagLog.log(
+                    app, "sync",
+                    "分类探针关系字段 $fieldName -> ${target.javaClass.name}：" +
+                        dumpFields(target),
+                )
+                val simple = target.javaClass.simpleName
+                val skip = target.javaClass.name == ENTITY_CLASS ||
+                    target.javaClass.name == DETAIL_ENTITY_CLASS ||
+                    simple.contains("account", ignoreCase = true) ||
+                    simple.contains("book", ignoreCase = true)
+                if (!skip && target.javaClass !in discovered) {
+                    discovered.add(target.javaClass)
+                }
+            }
+        } catch (t: Throwable) {
+            DiagLog.log(app, "sync", "分类探针异常（已放行）: $t")
+        }
+        return discovered
+    }
+
+    /** 单个分类行提取结果：名字、父级（未知为 null）、方向原始值与来源字段、排序。 */
+    private class CatRow(
+        val name: String,
+        val parent: String?,
+        val directionField: String?,
+        val directionRaw: String?,
+        val order: Long,
+        val index: Int,
+    )
+
+    /**
+     * 从一个候选实体类提取分类：查询、转储前 3 条、逐行提
+     * 取名字/父级/方向。读不通（Box 空、0 条、提不出名字）
+     * 返回 null 并记日志，调用方试下一个候选。
+     */
+    private fun extractCategories(
+        app: Application,
+        entityClass: Class<*>,
+        extractor: FieldExtractor,
+    ): CategoryResult? {
+        val raw = try {
+            queryAll(app, entityClass)
+        } catch (t: Throwable) {
+            DiagLog.log(app, "sync", "分类候选 ${entityClass.name}：查询抛异常 $t")
+            return null
+        }
+        if (raw == null) {
+            DiagLog.log(app, "sync", "分类候选 ${entityClass.name}：Box/Query 任一环返回空")
+            return null
+        }
+        if (raw.isEmpty()) {
+            DiagLog.log(app, "sync", "分类候选 ${entityClass.name}：读到 0 条")
+            return null
+        }
+        raw.take(3).forEachIndexed { i, entity ->
+            if (entity != null) {
+                DiagLog.log(app, "sync", "分类字段转储[$i]：${dumpFields(entity)}")
+            }
+        }
+        // id -> 名字全表（含已删行）：父级外键靠它解析
+        val idNames = HashMap<Long, String>()
+        for (entity in raw) {
+            if (entity == null) continue
+            val id = extractor.idOf(entity)
+            val name = extractor.extractName(entity)
+            if (id > 0 && !name.isNullOrBlank()) idNames[id] = name
+        }
+        val rows = ArrayList<CatRow>()
+        var deleted = 0
+        var nameless = 0
+        for ((index, entity) in raw.withIndex()) {
+            if (entity == null) continue
+            try {
+                if (extractor.isDeleted(entity)) {
+                    deleted++
+                    continue
+                }
+                val name = extractor.extractName(entity)
+                if (name.isNullOrBlank()) {
+                    nameless++
+                    continue
+                }
+                val (dirField, dirRaw) = directionOf(entity)
+                rows.add(
+                    CatRow(
+                        name = name,
+                        parent = parentOf(entity, entityClass, extractor, idNames),
+                        directionField = dirField,
+                        directionRaw = dirRaw,
+                        order = extractor.orderOf(entity),
+                        index = index,
+                    ),
+                )
+            } catch (t: Throwable) {
+                DiagLog.log(app, "sync", "分类字段提取单条异常（已跳过）: $t")
+            }
+        }
+        if (rows.isEmpty()) {
+            DiagLog.log(
+                app, "sync",
+                "分类候选 ${entityClass.name}：${raw.size} 条提不出任何分类名" +
+                    "（删除过滤 $deleted，无名 $nameless，见字段转储）",
+            )
+            return null
+        }
+        val sorted = rows.sortedWith(compareBy({ it.order }, { it.index }))
+        val assignment = directionAssignment(app, sorted)
+        val expense = ArrayList<Pair<String, String>>()
+        val income = ArrayList<Pair<String, String>>()
+        for (row in sorted) {
+            // 父级未知时大类小类同名兜底（小星自建分类实证
+            // 形态，如「生活费」大类小类同名，Scheme 按此入账）
+            val pair = (row.parent ?: row.name) to row.name
+            when (assignment[row.directionRaw]) {
+                true -> if (pair !in income) income.add(pair)
+                false -> if (pair !in expense) expense.add(pair)
+                else -> {
+                    if (pair !in income) income.add(pair)
+                    if (pair !in expense) expense.add(pair)
+                }
+            }
+        }
+        val bothWays = assignment.values.any { it == null }
+        val note = if (bothWays) {
+            "收支方向映射不确定，相关分类双向都收（原始值见方向日志）"
+        } else {
+            ""
+        }
+        DiagLog.log(
+            app, "sync",
+            "分类读通：实体 ${entityClass.name}，原始 ${raw.size} 条，删除过滤 $deleted，" +
+                "无名跳过 $nameless，收入 ${income.size} 对/支出 ${expense.size} 对" +
+                if (note.isNotBlank()) "；$note" else "",
+        )
+        return CategoryResult(expense, income, entityClass.name, raw.size, deleted, note)
+    }
+
+    /**
+     * 父级解析，依次试：自引用 ToOne（目标同为分类实体）、
+     * 名字带 parent/category/classify/type 的 ToOne（排除
+     * 账本类目标）、父级 id 外键查 id->名字表、父级名字符
+     * 串字段。都对不上返回 null，调用方以大类小类同名兜底。
+     */
+    private fun parentOf(
+        entity: Any,
+        entityClass: Class<*>,
+        extractor: FieldExtractor,
+        idNames: Map<Long, String>,
+    ): String? {
+        val fields = fieldsOf(entity.javaClass)
+        for ((fieldName, f) in fields) {
+            if (!f.type.name.endsWith("ToOne")) continue
+            val rel = runCatching { f.get(entity) }.getOrNull() ?: continue
+            val target = runCatching { invokeNoArg(rel, listOf("getTarget")) }.getOrNull()
+            if (target != null) {
+                val selfRef = target.javaClass == entityClass
+                val hinted = listOf("parent", "category", "classify", "type")
+                    .any { fieldName.contains(it, ignoreCase = true) } &&
+                    !target.javaClass.simpleName.contains("book", ignoreCase = true) &&
+                    !target.javaClass.simpleName.contains("account", ignoreCase = true)
+                if (selfRef || hinted) {
+                    extractor.extractName(target)?.let { return it }
+                }
+            } else {
+                val targetId = (runCatching { invokeNoArg(rel, listOf("getTargetId")) }
+                    .getOrNull() as? Number)?.toLong()
+                if (targetId != null && targetId > 0 && targetId != extractor.idOf(entity)) {
+                    val hinted = listOf("parent", "category", "classify")
+                        .any { fieldName.contains(it, ignoreCase = true) }
+                    if (hinted) idNames[targetId]?.let { return it }
+                }
+            }
+        }
+        for (n in listOf(
+            "parentId", "pid", "pId", "parentCategoryId", "superiorId", "upperId",
+        )) {
+            val f = fields[n] ?: continue
+            val id = (runCatching { f.get(entity) }.getOrNull() as? Number)?.toLong()
+                ?: continue
+            if (id > 0 && id != extractor.idOf(entity)) idNames[id]?.let { return it }
+        }
+        for (n in listOf("parentName", "categoryName", "classifyName", "typeName", "groupName")) {
+            val f = fields[n] ?: continue
+            val v = runCatching { f.get(entity) }.getOrNull() as? String
+            if (!v.isNullOrBlank()) return v.trim()
+        }
+        return null
+    }
+
+    /** 方向原始值提取：按候选字段顺序取第一个有值的，返回（字段名， 规范化原始值）。 */
+    private fun directionOf(entity: Any): Pair<String?, String?> {
+        val fields = fieldsOf(entity.javaClass)
+        for (n in listOf(
+            "isIncome", "income", "isIn", "inOut", "direction",
+            "type", "categoryType", "classifyType", "billType", "detailType", "kind",
+        )) {
+            val f = fields[n] ?: continue
+            val v = runCatching { f.get(entity) }.getOrNull() ?: continue
+            val raw = when (v) {
+                is Boolean -> "bool:$v"
+                is Number -> "num:${v.toLong()}"
+                is String -> if (v.isBlank()) continue else "str:${v.trim()}"
+                else -> continue
+            }
+            return n to raw
+        }
+        return null to null
+    }
+
+    /**
+     * 方向原始值 -> 是否收入（null=双向都收）。判定顺序：
+     * 字符串含「收/支」直接认；isIncome 类布尔字段 true=收
+     * 入；其余（数值型 type 等）用默认分类名重合度推断——
+     * 哪组原始值的分类名更像默认收入树就判收入、更像支出
+     * 树判支出；证据不足一律双向都收并在日志标注原始值，
+     * 宁可确认窗里多几项，不可把用户自建分类藏掉。
+     */
+    private fun directionAssignment(
+        app: Application,
+        rows: List<CatRow>,
+    ): Map<String?, Boolean?> {
+        val byRaw = rows.groupBy { it.directionRaw }
+        val expenseNames = Config.DEFAULT_CATEGORIES
+            .flatMap { listOf(it.parent, it.child) }.toSet()
+        val incomeNames = Config.DEFAULT_INCOME_CATEGORIES
+            .flatMap { listOf(it.parent, it.child) }.toSet()
+        val out = HashMap<String?, Boolean?>()
+        val describe = ArrayList<String>()
+        for ((raw, group) in byRaw) {
+            val field = group.firstOrNull()?.directionField
+            val names = group.flatMap { listOfNotNull(it.name, it.parent) }.toSet()
+            val assigned: Boolean? = when {
+                raw == null -> null
+                raw.startsWith("str:") && raw.contains("收") -> true
+                raw.startsWith("str:") && raw.contains("支") -> false
+                (field == "isIncome" || field == "income" || field == "isIn") &&
+                    raw == "bool:true" -> true
+                (field == "isIncome" || field == "income" || field == "isIn") &&
+                    raw == "bool:false" -> false
+                else -> {
+                    val incomeScore = names.count { it in incomeNames }
+                    val expenseScore = names.count { it in expenseNames }
+                    when {
+                        incomeScore > expenseScore && incomeScore > 0 -> true
+                        expenseScore > incomeScore && expenseScore > 0 -> false
+                        else -> null
+                    }
+                }
+            }
+            out[raw] = assigned
+            describe.add(
+                "字段=$field 原始值=$raw 共 ${group.size} 条" +
+                    "（样例 ${group.take(3).joinToString("/") { it.name }}）-> " +
+                    when (assigned) {
+                        true -> "收入"
+                        false -> "支出"
+                        null -> "双向都收"
+                    },
+            )
+        }
+        DiagLog.log(app, "sync", "分类方向判定：${describe.joinToString("；")}")
+        return out
+    }
+
     // ---------- 回送模块进程 ----------
 
     /**
@@ -670,12 +1098,35 @@ object XiaoxingAccountSync {
      * [sendViaBridge]）；广播兜底只剩垫底价值（发后不管、
      * 无回执，投出去不抛异常就算它送达，与 v1.0.13 同口径）。
      */
-    private fun sendAccounts(app: Application, pairs: List<Pair<String, String>>): Boolean {
-        val arr = JSONArray()
+    private fun sendSyncPayload(
+        app: Application,
+        pairs: List<Pair<String, String>>,
+        cats: CategoryResult,
+    ): Boolean {
+        // payload 格式：{accounts:[{group,name}], categories:
+        // [{parent,child,income}]}，三通道共用同一字符串；
+        // 模块侧解析兼容老纯数组格式。
+        val accountsArr = JSONArray()
         for ((group, name) in pairs) {
-            arr.put(JSONObject().put("group", group).put("name", name))
+            accountsArr.put(JSONObject().put("group", group).put("name", name))
         }
-        val json = arr.toString()
+        val categoriesArr = JSONArray()
+        for ((parent, child) in cats.expense) {
+            categoriesArr.put(
+                JSONObject().put("parent", parent).put("child", child).put("income", false),
+            )
+        }
+        for ((parent, child) in cats.income) {
+            categoriesArr.put(
+                JSONObject().put("parent", parent).put("child", child).put("income", true),
+            )
+        }
+        val json = JSONObject()
+            .put("accounts", accountsArr)
+            .put("categories", categoriesArr)
+            .toString()
+        val describe = "${pairs.size} 个账户、收入分类 ${cats.income.size} 对、" +
+            "支出分类 ${cats.expense.size} 对"
         // 通道一：Provider 直连
         try {
             val extras = Bundle().apply {
@@ -683,17 +1134,17 @@ object XiaoxingAccountSync {
             }
             val uri = Uri.parse("content://${ConfigStore.PROVIDER_AUTHORITY}")
             app.contentResolver.call(uri, ConfigStore.PROVIDER_METHOD_SYNC_ACCOUNTS, null, extras)
-            DiagLog.log(app, "sync", "账户同步已送回模块（Provider 直连）：${pairs.size} 个账户")
-            trace("同步结果：已送回模块（主通道 Provider），${pairs.size} 个账户")
+            DiagLog.log(app, "sync", "同步已送回模块（Provider 直连）：$describe")
+            trace("同步结果：已送回模块（主通道 Provider），$describe")
             return true
         } catch (t: Throwable) {
-            DiagLog.log(app, "sync", "账户同步主通道送回失败（send 环节）: $t")
+            DiagLog.log(app, "sync", "同步主通道送回失败（send 环节）: $t")
             trace("同步结果：主通道送回失败 stage=send：$t，改走活动桥通道")
         }
         // 通道二：前台活动桥（带 ACK 真回执）
         if (sendViaBridge(app, json)) {
-            DiagLog.log(app, "sync", "账户同步已送回模块（活动桥通道，ACK 已确认）：${pairs.size} 个账户")
-            trace("同步结果：已送回模块（活动桥，ACK 已确认），${pairs.size} 个账户")
+            DiagLog.log(app, "sync", "同步已送回模块（活动桥通道，ACK 已确认）：$describe")
+            trace("同步结果：已送回模块（活动桥，ACK 已确认），$describe")
             return true
         }
         trace("同步结果：活动桥未确认落盘，改走广播兜底通道")
@@ -702,11 +1153,11 @@ object XiaoxingAccountSync {
             putString(ConfigStore.KEY_SYNC_JSON, json)
         }
         if (sendFallbackBroadcast(
-                app, ConfigStore.ACTION_SYNC_ACCOUNTS, extras, "账户清单 ${pairs.size} 个",
+                app, ConfigStore.ACTION_SYNC_ACCOUNTS, extras, "同步清单 $describe",
             )
         ) {
-            DiagLog.log(app, "sync", "账户同步已改走广播兜底通道送回：${pairs.size} 个账户（无回执）")
-            trace("同步结果：已投递（兜底通道广播，无回执），${pairs.size} 个账户")
+            DiagLog.log(app, "sync", "同步已改走广播兜底通道送回：$describe（无回执）")
+            trace("同步结果：已投递（兜底通道广播，无回执），$describe")
             return true
         }
         trace("同步结果：三个通道都送不回去 stage=send")
@@ -746,7 +1197,7 @@ object XiaoxingAccountSync {
      * 前台）显式 startActivity 拉起模块的透明
      * SyncBridgeActivity（payload 与暗号放 extra），等回执：
      * 收到 = 模块已落盘、真送达；超时 = 未确认，交回
-     * [sendAccounts] 走下一通道。全程在本类的后台同步线程
+     * [sendSyncPayload] 走下一通道。全程在本类的后台同步线程
      * 上等，不占小星主线程。
      */
     private fun sendViaBridge(app: Application, json: String): Boolean {

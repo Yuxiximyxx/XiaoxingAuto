@@ -61,6 +61,13 @@ data class Config(
      */
     val syncMillis: Long = 0,
     val syncCount: Int = 0,
+    /**
+     * 最近一次分类同步从小星读回的分类对数（收入/支出分开
+     * 记，分类同步与账户同步同轮送回）：设置页状态行与诊断
+     * 日志完整性行据此对账；分类没读通的那轮不覆盖旧值。
+     */
+    val syncIncomeCategoryCount: Int = 0,
+    val syncExpenseCategoryCount: Int = 0,
     val syncStage: String = "",
     /**
      * 最近一次同步成功是经哪个通道送回的（v1.0.14）：取值是
@@ -307,6 +314,8 @@ object ConfigStore {
         o.put("accountsSeedV2", c.accountsSeedV2)
         o.put("syncMillis", c.syncMillis)
         o.put("syncCount", c.syncCount)
+        o.put("syncIncomeCategoryCount", c.syncIncomeCategoryCount)
+        o.put("syncExpenseCategoryCount", c.syncExpenseCategoryCount)
         o.put("syncStage", c.syncStage)
         o.put("syncChannel", c.syncChannel)
         o.put("syncAttemptMillis", c.syncAttemptMillis)
@@ -416,6 +425,8 @@ object ConfigStore {
                 accountsSeedV2 = o.optBoolean("accountsSeedV2", false),
                 syncMillis = o.optLong("syncMillis", 0),
                 syncCount = o.optInt("syncCount", 0),
+                syncIncomeCategoryCount = o.optInt("syncIncomeCategoryCount", 0),
+                syncExpenseCategoryCount = o.optInt("syncExpenseCategoryCount", 0),
                 syncStage = o.optString("syncStage", ""),
                 syncChannel = o.optString("syncChannel", ""),
                 syncAttemptMillis = o.optLong("syncAttemptMillis", 0),
@@ -491,11 +502,21 @@ object ConfigStore {
      * 现，它现在归到小星的真实分组里），因此变空的手动分
      * 组随之去掉。默认账户若被合并挪走，按「微信钱包/支付
      * 宝优先、否则第一个账户」重新指认。
+     *
+     * 分类同轮合并（[syncedExpense]/[syncedIncome]，小星
+     * 真实分类树）：与现有分类取并集——只把缺失的对追加
+     * 到清单尾部，绝不删用户手改/默认的分类（小星里删掉
+     * 的分类在模块里留着无害，确认窗搜得到、选了小星拒
+     * 收时用户自己删）；尾部追加同时保住商户记忆的下标
+     * 不串位。分类没读通的那轮两参为空，现有分类与计数
+     * 一概不动。
      */
     fun applySyncedAccounts(
         context: Context,
         synced: List<AccountGroup>,
         channel: String,
+        syncedExpense: List<CategoryPair> = emptyList(),
+        syncedIncome: List<CategoryPair> = emptyList(),
     ): Config {
         val c = read(context)
         val syncedNames = synced.flatMap { it.accounts }.toSet()
@@ -505,8 +526,14 @@ object ConfigStore {
             .filter { it.accounts.isNotEmpty() }
         var merged = c.copy(
             accountGroups = synced + manual,
+            categories = unionPairs(c.categories, syncedExpense),
+            incomeCategories = unionPairs(c.incomeCategories, syncedIncome),
             syncMillis = System.currentTimeMillis(),
             syncCount = syncedNames.size,
+            syncIncomeCategoryCount =
+                if (syncedIncome.isNotEmpty()) syncedIncome.size else c.syncIncomeCategoryCount,
+            syncExpenseCategoryCount =
+                if (syncedExpense.isNotEmpty()) syncedExpense.size else c.syncExpenseCategoryCount,
             syncStage = "",
             syncChannel = channel,
         )
@@ -527,27 +554,81 @@ object ConfigStore {
         return merged
     }
 
-    /** 解析 hook 侧送回的同步清单 JSON：[{"group":"储蓄卡","name":"建设银行储蓄卡"},…]，顺序即小星顺序。 */
-    fun syncedGroupsFromJson(text: String?): List<AccountGroup> {
-        if (text.isNullOrBlank()) return emptyList()
+    /** 分类并集：现有清单原样在前，同步回来的缺失对按小星顺序追加到尾部。 */
+    private fun unionPairs(
+        existing: List<CategoryPair>,
+        synced: List<CategoryPair>,
+    ): List<CategoryPair> {
+        if (synced.isEmpty()) return existing
+        val have = existing.toSet()
+        val add = synced.filter { it !in have }.distinct()
+        return if (add.isEmpty()) existing else existing + add
+    }
+
+    /** hook 侧一轮同步送回的全部内容：账户分组 + 收入/支出分类对。 */
+    data class SyncedPayload(
+        val groups: List<AccountGroup>,
+        val expenseCategories: List<CategoryPair>,
+        val incomeCategories: List<CategoryPair>,
+    )
+
+    /**
+     * 解析 hook 侧送回的同步 payload。现行格式是对象：
+     * {"accounts":[{"group":"储蓄卡","name":"建设银行储蓄卡"}],
+     *  "categories":[{"parent":"生活费","child":"生活费","income":true}]}
+     * 顺序即小星顺序。老格式（纯账户数组）照样认，分类
+     * 视为空——降级兼容，探针与落点版本不一致时不丢账户。
+     */
+    fun syncedPayloadFromJson(text: String?): SyncedPayload {
+        val empty = SyncedPayload(emptyList(), emptyList(), emptyList())
+        if (text.isNullOrBlank()) return empty
         return try {
-            val arr = JSONArray(text)
+            val trimmed = text.trim()
+            val accountsArr: JSONArray?
+            val categoriesArr: JSONArray?
+            if (trimmed.startsWith("[")) {
+                accountsArr = JSONArray(trimmed)
+                categoriesArr = null
+            } else {
+                val root = JSONObject(trimmed)
+                accountsArr = root.optJSONArray("accounts")
+                categoriesArr = root.optJSONArray("categories")
+            }
             val order = ArrayList<String>()
             val byGroup = LinkedHashMap<String, ArrayList<String>>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val group = o.optString("group").ifBlank { "未分组" }
-                val name = o.optString("name")
-                if (name.isBlank()) continue
-                val list = byGroup.getOrPut(group) {
-                    order.add(group)
-                    ArrayList()
+            if (accountsArr != null) {
+                for (i in 0 until accountsArr.length()) {
+                    val o = accountsArr.optJSONObject(i) ?: continue
+                    val group = o.optString("group").ifBlank { "未分组" }
+                    val name = o.optString("name")
+                    if (name.isBlank()) continue
+                    val list = byGroup.getOrPut(group) {
+                        order.add(group)
+                        ArrayList()
+                    }
+                    if (name !in list) list.add(name)
                 }
-                if (name !in list) list.add(name)
             }
-            order.map { AccountGroup(it, byGroup[it].orEmpty(), synced = true) }
+            val expense = ArrayList<CategoryPair>()
+            val income = ArrayList<CategoryPair>()
+            if (categoriesArr != null) {
+                for (i in 0 until categoriesArr.length()) {
+                    val o = categoriesArr.optJSONObject(i) ?: continue
+                    val child = o.optString("child")
+                    if (child.isBlank()) continue
+                    val parent = o.optString("parent").ifBlank { child }
+                    val pair = CategoryPair(parent, child)
+                    val target = if (o.optBoolean("income", false)) income else expense
+                    if (pair !in target) target.add(pair)
+                }
+            }
+            SyncedPayload(
+                order.map { AccountGroup(it, byGroup[it].orEmpty(), synced = true) },
+                expense,
+                income,
+            )
         } catch (t: Throwable) {
-            emptyList()
+            empty
         }
     }
 

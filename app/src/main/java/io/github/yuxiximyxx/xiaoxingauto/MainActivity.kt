@@ -402,9 +402,19 @@ private fun AccountSection(config: Config, persist: (Config) -> Unit) {
         Text(
             text = when {
                 config.syncCount > 0 && config.syncMillis > 0 ->
-                    "账户同步：已同步 ${config.syncCount} 个账户 · " +
+                    "账户同步：已同步 ${config.syncCount} 个账户" +
+                        if (config.syncIncomeCategoryCount > 0 ||
+                            config.syncExpenseCategoryCount > 0
+                        ) {
+                            "、收入分类 ${config.syncIncomeCategoryCount} 对、" +
+                                "支出分类 ${config.syncExpenseCategoryCount} 对"
+                        } else {
+                            "（分类还没同步到）"
+                        } +
+                        " · " +
                         SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(config.syncMillis)) +
-                        "。打开小星记账后自动刷新；标「小星同步」的分组以小星为准、不可改。"
+                        "。打开小星记账后自动刷新；标「小星同步」的分组以小星为准、不可改，" +
+                        "同步回来的分类与现有分类取并集、不会删手改的。"
                 config.syncStage.isNotEmpty() ->
                     "账户同步：未成功（卡在「${config.syncStage}」环节" +
                         if (config.syncAttemptMillis > 0) {

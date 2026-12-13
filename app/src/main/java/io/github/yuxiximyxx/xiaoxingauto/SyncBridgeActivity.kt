@@ -37,20 +37,25 @@ class SyncBridgeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            val groups = ConfigStore.syncedGroupsFromJson(
+            val payload = ConfigStore.syncedPayloadFromJson(
                 intent?.getStringExtra(ConfigStore.KEY_SYNC_JSON),
             )
+            val groups = payload.groups
             if (groups.isNotEmpty()) {
                 val merged = ConfigStore.applySyncedAccounts(
                     this, groups, ConfigStore.CHANNEL_BRIDGE,
+                    payload.expenseCategories, payload.incomeCategories,
                 )
                 // 探针心跳一并补记：清单能经桥送回来就说明
                 // 探针活着，与另两个通道的落点口径一致。
                 ConfigStore.applySyncAttempt(this)
                 LogStore.append(
                     this,
-                    "[sync] 小星账户同步完成（活动桥通道）：${merged.syncCount} 个账户，" +
-                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）",
+                    "[sync] 小星同步完成（活动桥通道）：${merged.syncCount} 个账户，" +
+                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）；" +
+                        "分类送回收入 ${payload.incomeCategories.size} 对/支出 " +
+                        "${payload.expenseCategories.size} 对，合并后收入分类 " +
+                        "${merged.incomeCategories.size} 对/支出分类 ${merged.categories.size} 对",
                 )
                 sendAck(intent?.getStringExtra(ConfigStore.KEY_SYNC_TOKEN))
             } else {

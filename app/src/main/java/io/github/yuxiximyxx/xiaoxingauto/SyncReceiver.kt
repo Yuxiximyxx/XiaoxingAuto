@@ -26,23 +26,28 @@ class SyncReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             ConfigStore.ACTION_SYNC_ACCOUNTS -> {
-                val groups = ConfigStore.syncedGroupsFromJson(
+                val payload = ConfigStore.syncedPayloadFromJson(
                     intent.getStringExtra(ConfigStore.KEY_SYNC_JSON),
                 )
+                val groups = payload.groups
                 if (groups.isEmpty()) {
                     LogStore.append(context, "[sync] 广播兜底通道收到空的同步清单，已忽略")
                     return
                 }
                 val merged = ConfigStore.applySyncedAccounts(
                     context, groups, ConfigStore.CHANNEL_BROADCAST,
+                    payload.expenseCategories, payload.incomeCategories,
                 )
                 // 探针心跳一并补记：能送回清单就说明探针活着，
                 // 设置页的存活判断不该因为主通道不通而误报无心跳
                 ConfigStore.applySyncAttempt(context)
                 LogStore.append(
                     context,
-                    "[sync] 小星账户同步完成（广播兜底通道）：${merged.syncCount} 个账户，" +
-                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）",
+                    "[sync] 小星同步完成（广播兜底通道）：${merged.syncCount} 个账户，" +
+                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）；" +
+                        "分类送回收入 ${payload.incomeCategories.size} 对/支出 " +
+                        "${payload.expenseCategories.size} 对，合并后收入分类 " +
+                        "${merged.incomeCategories.size} 对/支出分类 ${merged.categories.size} 对",
                 )
             }
             ConfigStore.ACTION_SYNC_ATTEMPT -> {

@@ -102,20 +102,25 @@ class ConfigProvider : ContentProvider() {
                 // 小星进程只读 hook 读回的真实账户清单：整组
                 // 替换上次的同步分组，手动条目让位同名账户，
                 // 合并细则见 ConfigStore.applySyncedAccounts。
-                val groups = ConfigStore.syncedGroupsFromJson(
+                val payload = ConfigStore.syncedPayloadFromJson(
                     extras?.getString(ConfigStore.KEY_SYNC_JSON),
                 )
+                val groups = payload.groups
                 if (groups.isEmpty()) {
                     LogStore.append(ctx, "[sync] 收到空的同步清单，已忽略")
                     return null
                 }
                 val merged = ConfigStore.applySyncedAccounts(
                     ctx, groups, ConfigStore.CHANNEL_PROVIDER,
+                    payload.expenseCategories, payload.incomeCategories,
                 )
                 LogStore.append(
                     ctx,
-                    "[sync] 小星账户同步完成（Provider 直连）：${merged.syncCount} 个账户，" +
-                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）",
+                    "[sync] 小星同步完成（Provider 直连）：${merged.syncCount} 个账户，" +
+                        "${groups.size} 个分组（${groups.joinToString("/") { it.name }}）；" +
+                        "分类送回收入 ${payload.incomeCategories.size} 对/支出 " +
+                        "${payload.expenseCategories.size} 对，合并后收入分类 " +
+                        "${merged.incomeCategories.size} 对/支出分类 ${merged.categories.size} 对",
                 )
                 Bundle().apply { putInt("count", merged.syncCount) }
             }
